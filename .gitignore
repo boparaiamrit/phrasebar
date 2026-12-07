@@ -1,0 +1,7 @@
+/target
+/dist
+/*.zip
+/*.exe
+/*.log
+phrasebar-data/
+portable.txt

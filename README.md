@@ -1,0 +1,147 @@
+<p align="center">
+  <img src="docs/images/cover.png" alt="phrasebar: type ;; at the end of any sentence in any Windows chat or editor to highlight and rephrase it locally on GPU" width="100%">
+</p>
+
+<p align="center">
+  <a href="https://github.com/boparaiamrit/phrasebar/releases/latest"><img src="https://img.shields.io/github/v/release/boparaiamrit/phrasebar?color=7c5cff&label=release" alt="Latest release"></a>
+  <a href="https://github.com/boparaiamrit/phrasebar/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/boparaiamrit/phrasebar/ci.yml?branch=main&label=CI" alt="CI"></a>
+  <img src="https://img.shields.io/badge/Windows%2010%20%C2%B7%2011-native-1f1d2e" alt="Windows 10 and 11 native">
+  <img src="https://img.shields.io/badge/built%20with-Rust-1f1d2e?logo=rust" alt="Built with Rust">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-7c5cff" alt="MIT license"></a>
+</p>
+
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#how--works-zero-keylogging-security">Zero-Keylogging Security</a> ·
+  <a href="#local-open-models-zero-ollama">Open Models</a> ·
+  <a href="#portable-mode">Portable mode</a> ·
+  <a href="#cli-helpers">CLI</a> ·
+  <a href="#build-from-source">Build</a>
+</p>
+
+---
+
+**phrasebar** is a single native Rust + GPUI Windows desktop binary that polishes rough sentences **right where you type**. Finish any sentence in Slack, WhatsApp, Microsoft Teams, Discord, Chrome, Edge, VS Code, Cursor, Notion, or Notepad with **`;;`** — Phrasebar erases `;;`, **visibly highlights just that trailing sentence**, floats a **focus-free animated constellation orb** right above your text cursor, and replaces the sentence in-place using a **100% local open-weight GGUF model** on your GPU.
+
+No cloud API keys, no monthly subscriptions, no Ollama background daemon, no Electron, and **zero keylogging** — Phrasebar never buffers, logs, or inspects normal typing.
+
+## Highlights
+
+- **Security-first zero-keylogging `;;` trigger (`0-byte` character buffer).** Phrasebar's Windows `WH_KEYBOARD_LL` listener holds **only** a 1-byte semicolon counter (`0` or `1`) and a monotonic timestamp (`size_of::<SemicolonDetector>() <= 16`). Every letter, number, password character, symbol, or `:` (`Shift + ;`) immediately resets the counter to `0` and passes straight through untouched. Text is read from the active input **only** at the exact instant you type `;;`.
+- **Smart trailing-sentence selection (earlier sentences stay untouched).** If your chat draft already says `"Hi Rahul, builds are green. can u check why v0.7.3 failed on staging;;"`, Phrasebar's abbreviation- and version-safe boundary detector highlights and rephrases **only** `can u check why v0.7.3 failed on staging` -> `Could you check why v0.7.3 failed on staging?`, preserving `"Hi Rahul, builds are green. "` and restoring your clipboard automatically. Native **`Ctrl+Z`** undo works in every app.
+- **Focus-free floating constellation animation at your caret (`WindowKind::PopUp`).** A frameless `WS_EX_NOACTIVATE` dark-glass capsule floats right above your active text caret (`GetGUIThreadInfo` + multi-monitor DPI scaling) with an 8-bead orbiting constellation ring, central sparkle emblem, and sweeping comet ribbon — never stealing focus from your chat box.
+- **Self-contained local `llama.cpp` Vulkan GPU / CPU engine — zero Ollama needed.** Downloads and manages official `llama.cpp` Vulkan binaries (`127.0.0.1` loopback only) and verified open GGUF weights (**Qwen 3 `0.6B`–`4B`**, **Qwen 2.5 `1.5B`–`3B`**, **Sarvam Translate `4B`**) directly from Hugging Face in one click.
+- **Five instant tone presets + inline translation.** Switch anytime between **Natural & Clear**, **Professional**, **Concise**, **Warm & Friendly**, and **Grammar Fix Only**, plus optional inline output translation (`English`, `Hindi`, `Punjabi`, `Spanish`, `French`, `German`).
+- **Starts automatically at Windows Sign-In by default.** Installs cleanly per-user (`%LOCALAPPDATA%\phrasebar\bin\phrasebar.exe`) with zero UAC prompt, pre-warms your chosen GGUF model silently in the system tray at login, and keeps first-`;` latency down to **~120–220 ms** on GPU.
+
+## Screenshots
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/studio.png" alt="Studio & Playground: live floating constellation caret indicator, 5 rephrase tone presets, trailing sentence scope, and interactive sandbox"><br><sub><b>Studio & Playground.</b> Live preview of the non-focus-stealing caret constellation capsule, 5 tone presets, Trailing Sentence vs. Whole Paragraph scope, and interactive local sandbox.</sub></td>
+    <td width="50%"><img src="docs/images/models.png" alt="Open Models: Qwen 3, Qwen 2.5, and Sarvam Translate 4B local GGUF downloader with built-in llama.cpp Vulkan engine"><br><sub><b>Local Open Models (Zero Ollama).</b> 1-click Hugging Face GGUF downloader & built-in `llama.cpp` Vulkan GPU manager (`Qwen 3 0.6B` 378 MB up to `Qwen 3 4B` & `Sarvam 4B`).</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/images/privacy.png" alt="Privacy & ;; Trigger: 16-byte zero-keylogging state machine, live streak meter, double-semicolon timing window, and password field protection"><br><sub><b>Privacy & `;;` Trigger.</b> Provable 0-byte keystroke buffer inspector, `;;` timing speed (`400 / 650 / 950 ms`), automatic password-field skip (`ES_PASSWORD`), and personal author rule.</sub></td>
+    <td width="50%"><img src="docs/images/system.png" alt="System, GPU & Windows Sign-In: default login autostart, startup GPU pre-warm, Vulkan acceleration, and sanitized engine activity log"><br><sub><b>System, GPU & Startup.</b> Default Windows Sign-In autostart, background GPU model pre-warming, Dark/System/Light appearance, and zero-text sanitized engine telemetry.</sub></td>
+  </tr>
+</table>
+
+## Install
+
+Download from the [latest release](https://github.com/boparaiamrit/phrasebar/releases/latest):
+
+| System | Installer *(starts at login by default)* | Or portable archive |
+| --- | --- | --- |
+| Windows 10 & 11 (x64) | `phrasebar-<version>-windows-x64-setup.exe` | `phrasebar-<version>-windows-x64.zip` |
+
+Run `phrasebar-<version>-windows-x64-setup.exe` — no administrator rights are required. Phrasebar installs to `%LOCALAPPDATA%\phrasebar\bin`, adds a Start Menu shortcut, and registers **Start at Windows Sign-In** (`--background`) automatically.
+
+## Quick start
+
+1. Launch **Phrasebar** — click **Download & Warm Up** once (or just type `;;` anywhere and Phrasebar downloads the built-in `llama.cpp` Vulkan runner + your selected open model automatically).
+2. Click into any chat or text box (Slack, WhatsApp, Teams, Chrome, VS Code, Notepad) and type naturally:
+   ```text
+   hey can u check why prod deploy failed and let me know asap;;
+   ```
+3. The instant you press the second `;`:
+   - `;;` vanishes and your sentence highlights in place.
+   - The floating constellation orb shimmers right above your cursor for ~150 ms.
+   - Your sentence becomes:
+     ```text
+     Hey, could you check why the production deploy failed and let me know as soon as possible?
+     ```
+4. Press **`Ctrl+Z`** anytime in any app to revert to your exact original typing, or press **`Esc`** while the orb is spinning to cancel mid-flight.
+
+## How `;;` Works (Zero-Keylogging Security)
+
+Traditional grammar tools attach invasive continuous text hooks or stream every paragraph you write to cloud servers. Phrasebar enforces four strict local security boundaries:
+
+| Boundary | Guarantee in `src/trigger.rs` & `src/rewrite.rs` |
+| --- | --- |
+| **0-Byte Keystroke Buffer** | `SemicolonDetector` stores only `count: u8` (`0` or `1`) and `first_at_ms: u64`. No `String`, no `Vec<char>`, and no keystroke decoding ever runs on normal keys. |
+| **Password Field Exclusion** | Automatically checks focused Win32 controls for `ES_PASSWORD` (`0x0020`) and skips password boxes even if a password contains `;;`. |
+| **Question-Safe Prompt Isolation** | Wraps input inside structured JSON (`sentence_to_rephrase`) with few-shot question-preservation rules so questions (`"can u check logs;;"`) are **rephrased**, never answered. |
+| **100% Loopback & Zero Disk History** | `llama-server` binds strictly to `127.0.0.1` (`--no-webui`), your prior clipboard is restored after paste, and engine logs record only millisecond latency — never your sentences. |
+
+## Local Open Models (Zero Ollama)
+
+Switch models anytime from **Open Models (GGUF)** in Phrasebar Studio:
+
+| Open Model | Size | Best for |
+| --- | --- | --- |
+| **Qwen 2.5 · 1.5B** *(default)* | ~1.07 GB | Crisp natural chat & email rephrasing · zero thinking-tag delay |
+| **Qwen 3 · 0.6B** | ~378 MB | Ultra-tiny instant download · ~120 ms on GPU, `< 450 ms` on CPU-only laptops |
+| **Qwen 3 · 1.7B** | ~1.06 GB | Fast low-VRAM sentence polish across 119 languages |
+| **Qwen 2.5 · 3B** | ~2.0 GB | Richer nuance for professional Slack, Teams, and Hinglish messages |
+| **Qwen 3 · 4B** | ~2.4 GB | Flagship sentence restructuring on 8 GB+ VRAM GPUs |
+| **Sarvam Translate · 4B** | ~2.4 GB | Sarvam AI Gemma-3 4B · Indian English, Hinglish, Hindi, Punjabi & 22 Indic languages |
+
+*(If you also use [voicebar](https://github.com/boparaiamrit/voicebar), Phrasebar automatically detects any shared GGUF weights or `llama-server` already downloaded in `%LOCALAPPDATA%\voicebar` so nothing is downloaded twice.)*
+
+## Portable mode
+
+Create an empty `portable.txt` file or a `phrasebar-data\` folder next to `phrasebar.exe` to keep all settings, `llama.cpp` binaries, and `.gguf` models self-contained beside the executable.
+
+## CLI helpers
+
+```powershell
+phrasebar --version                                                  # print version
+phrasebar --download-llm --model=qwen3-0.6b                          # pre-download llama.cpp Vulkan + Qwen 3 0.6B
+"hey can u check why prod deploy failed asap" | phrasebar --rewrite-stdin
+"pls share the build report tmrw" | phrasebar --rewrite-stdin --style=professional
+phrasebar --diag                                                     # inspect live status (zero user text)
+```
+
+## Build from source
+
+```powershell
+$env:CARGO_PROFILE_RELEASE_PANIC = 'unwind'
+cargo test --release -j 4
+Remove-Item Env:CARGO_PROFILE_RELEASE_PANIC
+
+cargo build --release -j 4
+```
+
+## Layout
+
+```text
+src/
+  main.rs          single-instance lifecycle, Per-Monitor DPI v2, background ;; worker, CLI & tray loop
+  trigger.rs       0-byte WH_KEYBOARD_LL ;; detector, caret screen locator & sentence selection/paste
+  overlay.rs       non-activating floating constellation caret capsule (WindowKind::PopUp, 60 fps)
+  app_views.rs     Windows 11 Mica GPUI Studio (Playground, Open Models, Privacy & ;; Trigger, System)
+  llama_engine.rs  self-contained built-in llama.cpp (b13045 Vulkan/CPU) manager & Hugging Face GGUF puller
+  rewrite.rs       127.0.0.1 OpenAI-compatible sentence rephraser with question-safe prompt & 5 tone presets
+  tray.rs          4-state procedural 32x32 RGBA system tray icon (;; + sparkle) & quick tone menu
+  config.rs        open model catalog, default Windows Sign-In autostart, portable mode & atomic JSON config
+  ui.rs            Violet-Indigo + Electric-Emerald GPUI Kit design tokens and controls
+assets/            procedural SVG, 512x512 supersampled PNG, multi-size Windows .ico & Inter/JetBrains Mono
+packaging/         Inno Setup 6 per-user Windows x64 installer (default Start-at-Login)
+tools/             gen_icon.py & make_docs.py automated screenshot + 2000x1000 cover banner pipeline
+```
+
+## License
+
+[MIT](LICENSE) © Amritpal Singh
