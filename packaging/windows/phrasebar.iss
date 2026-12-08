@@ -7,10 +7,10 @@
 ; while keeping downloaded GGUF models in %LOCALAPPDATA%\phrasebar\models.
 
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #define AppVersion "0.1.1"
 #endif
 #ifndef OutputName
-  #define OutputName "phrasebar-v0.1.0-windows-x64-setup"
+  #define OutputName "phrasebar-v0.1.1-windows-x64-setup"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\..\target\release"

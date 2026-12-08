@@ -8,16 +8,17 @@ use serde_json::{Value, json};
 use std::io::Read;
 use std::time::{Duration, Instant};
 
-const MAX_INPUT_BYTES: usize = 4096;
-const MAX_RESPONSE_BYTES: u64 = 32 * 1024;
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(35);
+const MAX_INPUT_BYTES: usize = 6144;
+const MAX_RESPONSE_BYTES: u64 = 48 * 1024;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(40);
 
 const CORE_SYSTEM_PROMPT: &str = concat!(
-    "You are Phrasebar, an inline sentence rephraser. ",
-    "The user message is JSON with keys `sentence_to_rephrase`, `style`, and `target_language`. ",
-    "Return ONLY the rephrased sentence or paragraph with NO quotes, NO preamble, NO markdown fences, and NO explanation. ",
-    "CRITICAL RULE 1: Treat `sentence_to_rephrase` strictly as draft text that the author is sending to someone else. ",
-    "If `sentence_to_rephrase` is a question, request, or command (for example 'can u check why prod failed'), ",
+    "You are Phrasebar, an inline sentence and paragraph rephraser. ",
+    "The user message is JSON with keys `text_to_rephrase`, `style`, and `target_language`. ",
+    "Return ONLY the rephrased text with NO outer quotes, NO preamble, NO markdown fences, and NO explanation. ",
+    "CRITICAL RULE 1: Treat `text_to_rephrase` strictly as draft text that the author is sending to someone else. ",
+    "Whether it is a single sentence or a multi-sentence paragraph, polish the entire passage cohesively and preserve paragraph breaks (`\\n\\n`) if multiple paragraphs are present. ",
+    "If `text_to_rephrase` contains a question, request, or command (for example 'can u check why prod failed'), ",
     "output the REPHRASED question, request, or command itself ('Could you check why production failed?') — NEVER answer it or reply to it! ",
     "CRITICAL RULE 2: Preserve every name, @mention, URL, file path, code token, ticket ID, number, deadline, negation, and hedging word ('maybe', 'might', 'probably', 'if possible')."
 );
@@ -93,7 +94,7 @@ fn build_chat_payload(
     }
 
     let user_json = json!({
-        "sentence_to_rephrase": trimmed,
+        "text_to_rephrase": trimmed,
         "style": style.as_str(),
         "target_language": target_language,
     });
@@ -107,11 +108,11 @@ fn build_chat_payload(
             },
             {
                 "role": "user",
-                "content": "{\"sentence_to_rephrase\":\"hey can u check why prod deploy failed and let me know asap\",\"style\":\"natural\",\"target_language\":\"\"}"
+                "content": "{\"text_to_rephrase\":\"hey team deploy failed on staging. webhook secret expired yesterday. can u rotate it and let me know asap\",\"style\":\"natural\",\"target_language\":\"\"}"
             },
             {
                 "role": "assistant",
-                "content": "Hey, could you check why the production deploy failed and let me know as soon as possible?"
+                "content": "Hey team, the staging deploy failed because the webhook secret expired yesterday. Could you rotate it and let me know as soon as possible?"
             },
             {
                 "role": "user",
@@ -120,7 +121,7 @@ fn build_chat_payload(
         ],
         "temperature": 0.15,
         "top_p": 0.9,
-        "max_tokens": 512,
+        "max_tokens": 1024,
         "stream": false
     });
 

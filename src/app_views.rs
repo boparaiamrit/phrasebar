@@ -301,7 +301,7 @@ fn render_topbar(p: &Pal, cx: &App) -> Div {
                     if enabled { Tone::Ok } else { Tone::Warn },
                     if enabled { "zap" } else { "pause" },
                     if enabled {
-                        ";; Trigger Listening"
+                        ";; & Ctrl+; Listening"
                     } else {
                         ";; Trigger Paused"
                     },
@@ -433,10 +433,10 @@ fn render_studio_page(window: &mut Window, p: &Pal, cx: &mut App) -> AnyElement 
                         .flex()
                         .flex_col()
                         .gap(px(4.))
-                        .child(h1(p, "Type ;; Anywhere to Rephrase In-Place"))
+                        .child(h1(p, "Type ;; Anywhere — or Press Ctrl+; on Any Selection"))
                         .child(sub(
                             p,
-                            "End any sentence in Slack, WhatsApp, Teams, Chrome, VS Code, or Notepad with ;; — Phrasebar highlights the sentence, animates beside your cursor, and polishes it locally.",
+                            "Smart UIA auto-selects your whole chat box (<= 600 chars) or just the current paragraph in long docs/emails — with zero character-counting drift.",
                         )),
                 )
                 .child(
@@ -575,14 +575,15 @@ fn render_studio_page(window: &mut Window, p: &Pal, cx: &mut App) -> AnyElement 
                     .into_any_element(),
                     field(
                         p,
-                        "What ;; Selects",
-                        Some("Trailing Sentence leaves earlier sentences in the same chat box untouched"),
+                        "How Much ;; Selects",
+                        Some("Smart Auto grabs Whole Field in chat boxes (<= 600 chars) & Current Paragraph in long docs · Ctrl+; rephrases manual highlights"),
                         seg(
                             "seg-scope",
                             p,
                             &[
-                                ("sentence", "Trailing Sentence"),
-                                ("paragraph", "Whole Paragraph"),
+                                ("auto", "Smart Auto"),
+                                ("paragraph", "Current Paragraph"),
+                                ("field", "Entire Field (Ctrl+A)"),
                             ],
                             cfg.scope.as_str(),
                             Rc::new(|v, cx| {
@@ -1047,8 +1048,8 @@ fn render_privacy_page(window: &mut Window, p: &Pal, cx: &mut App) -> AnyElement
                     .into_any_element(),
                     field(
                         p,
-                        "Skip Password Fields Automatically",
-                        Some("Ignores ;; inside password inputs (ES_PASSWORD) so credentials are never touched"),
+                        "Skip Password Fields Automatically (Win32 + Browser UIA)",
+                        Some("Checks UIA CurrentIsPassword & Win32 ES_PASSWORD so web & desktop password boxes are never touched"),
                         switch("sw-skip-pw", p, cfg.skip_password_fields).on_click(
                             move |_, _, cx| {
                                 let next = !cfg.skip_password_fields;

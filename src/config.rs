@@ -286,32 +286,42 @@ impl RewriteStyle {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum SelectionScope {
-    /// Select & rephrase only the trailing sentence right before `;;` (keeps earlier sentences intact).
+    /// Smart Auto (Default): Inspects the focused field via Windows UI Automation on `;;`.
+    /// - Chat / short input boxes (`<= 600` chars & `<= 2` paragraphs): `Ctrl+Shift+Home` / `Ctrl+A` (whole draft).
+    /// - Long multi-paragraph documents / emails (`> 600` chars or `3+` paragraphs): `Ctrl+Shift+Up` (current paragraph only).
     #[default]
-    LastSentence,
-    /// Select & rephrase the entire current paragraph / draft line before `;;`.
-    WholeParagraph,
+    #[serde(alias = "last-sentence", alias = "sentence", alias = "auto")]
+    SmartAuto,
+    /// Current Paragraph Only (`Ctrl+Shift+Up`, with single-line `Ctrl+Shift+Home` fallback).
+    #[serde(alias = "paragraph")]
+    CurrentParagraph,
+    /// Entire Field (`Ctrl+Shift+Home` / `Ctrl+A`): always selects the whole input field up to cursor.
+    #[serde(alias = "whole-paragraph", alias = "field")]
+    EntireField,
 }
 
 impl SelectionScope {
     pub fn as_str(self) -> &'static str {
         match self {
-            SelectionScope::LastSentence => "sentence",
-            SelectionScope::WholeParagraph => "paragraph",
+            SelectionScope::SmartAuto => "auto",
+            SelectionScope::CurrentParagraph => "paragraph",
+            SelectionScope::EntireField => "field",
         }
     }
 
     pub fn from_str_lossy(s: &str) -> Self {
         match s.trim().to_ascii_lowercase().as_str() {
-            "paragraph" | "whole" | "line" => Self::WholeParagraph,
-            _ => Self::LastSentence,
+            "paragraph" | "current-paragraph" => Self::CurrentParagraph,
+            "field" | "entire-field" | "whole" | "ctrl-a" => Self::EntireField,
+            _ => Self::SmartAuto,
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
-            SelectionScope::LastSentence => "Trailing Sentence",
-            SelectionScope::WholeParagraph => "Whole Paragraph",
+            SelectionScope::SmartAuto => "Smart Auto (Field / Paragraph)",
+            SelectionScope::CurrentParagraph => "Current Paragraph",
+            SelectionScope::EntireField => "Entire Field (Ctrl+A)",
         }
     }
 }
@@ -364,7 +374,7 @@ impl Default for AppConfig {
             enabled: true,
             model: RewriteModel::Qwen25_1_5b,
             style: RewriteStyle::Natural,
-            scope: SelectionScope::LastSentence,
+            scope: SelectionScope::SmartAuto,
             target_language: String::new(),
             double_tap_ms: 650,
             skip_password_fields: true,
@@ -592,8 +602,13 @@ mod tests {
         assert!(cfg.start_at_login);
         assert!(cfg.skip_password_fields);
         assert!(!cfg.ram_undo_history);
-        assert_eq!(cfg.scope, SelectionScope::LastSentence);
+        assert_eq!(cfg.scope, SelectionScope::SmartAuto);
         assert_eq!(cfg.style, RewriteStyle::Natural);
+
+        // Verify seamless v0.1.0 -> v0.1.1 migration of old `"last-sentence"` setting
+        let migrated: AppConfig =
+            serde_json::from_str(r#"{"scope": "last-sentence"}"#).expect("migrate legacy scope");
+        assert_eq!(migrated.scope, SelectionScope::SmartAuto);
 
         let parsed: AppConfig = serde_json::from_str("{}").expect("parse empty json");
         assert!(parsed.start_at_login);

@@ -22,14 +22,17 @@
 
 ---
 
-**phrasebar** is a single native Rust + GPUI Windows desktop binary that polishes rough sentences **right where you type**. Finish any sentence in Slack, WhatsApp, Microsoft Teams, Discord, Chrome, Edge, VS Code, Cursor, Notion, or Notepad with **`;;`** — Phrasebar erases `;;`, **visibly highlights just that trailing sentence**, floats a **focus-free animated constellation orb** right above your text cursor, and replaces the sentence in-place using a **100% local open-weight GGUF model** on your GPU.
+**phrasebar** is a single native Rust + GPUI Windows desktop binary that polishes rough sentences and paragraphs **right where you type**. Finish your draft in Slack, WhatsApp, Microsoft Teams, Discord, Chrome, Edge, VS Code, Cursor, Notion, Gmail, or Notepad with **`;;`** (or highlight any text and press **`Ctrl + ;`**) — Phrasebar erases `;;`, **smart-selects your whole chat field or current paragraph cleanly via Windows UI Automation**, floats a **focus-free animated constellation orb** right above your input box, and replaces the text in-place using a **100% local open-weight GGUF model** on your GPU.
 
 No cloud API keys, no monthly subscriptions, no Ollama background daemon, no Electron, and **zero keylogging** — Phrasebar never buffers, logs, or inspects normal typing.
 
 ## Highlights
 
 - **Security-first zero-keylogging `;;` trigger (`0-byte` character buffer).** Phrasebar's Windows `WH_KEYBOARD_LL` listener holds **only** a 1-byte semicolon counter (`0` or `1`) and a monotonic timestamp (`size_of::<SemicolonDetector>() <= 16`). Every letter, number, password character, symbol, or `:` (`Shift + ;`) immediately resets the counter to `0` and passes straight through untouched. Text is read from the active input **only** at the exact instant you type `;;`.
-- **Smart trailing-sentence selection (earlier sentences stay untouched).** If your chat draft already says `"Hi Rahul, builds are green. can u check why v0.7.3 failed on staging;;"`, Phrasebar's abbreviation- and version-safe boundary detector highlights and rephrases **only** `can u check why v0.7.3 failed on staging` -> `Could you check why v0.7.3 failed on staging?`, preserving `"Hi Rahul, builds are green. "` and restoring your clipboard automatically. Native **`Ctrl+Z`** undo works in every app.
+- **Deterministic Zero-Drift Smart Selection (`IUIAutomation` + `Ctrl + ;` Manual Highlight).** Never walks backward character-by-character with `Shift + Left` (eliminating wrapped-line, emoji, `\r\n`, and `@mention` drift):
+  1. **Chat Boxes & Short Inputs (`<= 600` chars & `<= 2` paragraphs):** uses **`Ctrl + Shift + Home`** (with `Ctrl + A` fallback) to select and polish your **entire draft** in one atomic shortcut.
+  2. **Long Documents, Emails & Editors (`> 600` chars or `3+` paragraphs):** uses **`Ctrl + Shift + Up`** once to select **only the current paragraph** back to the previous newline, leaving earlier paragraphs and their rich formatting untouched.
+  3. **Manual Override (`Ctrl + ;`):** highlight any phrase, single sentence, or multi-paragraph block yourself and press **`Ctrl + ;`** to polish **only your exact selection**. Native **`Ctrl + Z`** undo works everywhere.
 - **Focus-free floating constellation animation at your caret (`WindowKind::PopUp`).** A frameless `WS_EX_NOACTIVATE` dark-glass capsule floats right above your active text caret (`GetGUIThreadInfo` + multi-monitor DPI scaling) with an 8-bead orbiting constellation ring, central sparkle emblem, and sweeping comet ribbon — never stealing focus from your chat box.
 - **Self-contained local `llama.cpp` Vulkan GPU / CPU engine — zero Ollama needed.** Downloads and manages official `llama.cpp` Vulkan binaries (`127.0.0.1` loopback only) and verified open GGUF weights (**Qwen 3 `0.6B`–`4B`**, **Qwen 2.5 `1.5B`–`3B`**, **Sarvam Translate `4B`**) directly from Hugging Face in one click.
 - **Five instant tone presets + inline translation.** Switch anytime between **Natural & Clear**, **Professional**, **Concise**, **Warm & Friendly**, and **Grammar Fix Only**, plus optional inline output translation (`English`, `Hindi`, `Punjabi`, `Spanish`, `French`, `German`).
@@ -81,8 +84,8 @@ Traditional grammar tools attach invasive continuous text hooks or stream every 
 | Boundary | Guarantee in `src/trigger.rs` & `src/rewrite.rs` |
 | --- | --- |
 | **0-Byte Keystroke Buffer** | `SemicolonDetector` stores only `count: u8` (`0` or `1`) and `first_at_ms: u64`. No `String`, no `Vec<char>`, and no keystroke decoding ever runs on normal keys. |
-| **Password Field Exclusion** | Automatically checks focused Win32 controls for `ES_PASSWORD` (`0x0020`) and skips password boxes even if a password contains `;;`. |
-| **Question-Safe Prompt Isolation** | Wraps input inside structured JSON (`sentence_to_rephrase`) with few-shot question-preservation rules so questions (`"can u check logs;;"`) are **rephrased**, never answered. |
+| **Password Field Exclusion** | Automatically checks both Windows UI Automation `CurrentIsPassword` (Chrome, Edge, Electron `<input type="password">`) and Win32 `ES_PASSWORD` (`0x0020`), skipping password boxes completely. |
+| **Question-Safe Prompt Isolation** | Wraps input inside structured JSON (`text_to_rephrase`) with few-shot question-preservation rules so questions (`"can u check logs;;"`) are **rephrased**, never answered. |
 | **100% Loopback & Zero Disk History** | `llama-server` binds strictly to `127.0.0.1` (`--no-webui`), your prior clipboard is restored after paste, and engine logs record only millisecond latency — never your sentences. |
 
 ## Local Open Models (Zero Ollama)

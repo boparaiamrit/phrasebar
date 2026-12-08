@@ -1,11 +1,12 @@
-//! Zero-keylogging `;;` trigger hook, caret screen anchor locator, and in-place sentence
-//! selection & replacement engine for Windows 10 & 11.
+//! Zero-keylogging `;;` & `Ctrl+;` trigger hook, Windows UI Automation (`IUIAutomation`) focused
+//! field inspector, caret/control anchor locator, and atomic zero-cursor-counting selection engine.
 //!
 //! Security & Privacy Invariant:
-//! `SemicolonDetector` stores ZERO typed characters in memory or on disk. Its entire state is a
-//! 1-byte counter (`count: 0 | 1`) and a monotonic timestamp (`first_at_ms: u64`) for unshifted
-//! `VK_OEM_1` (`;`). Every other keystroke immediately resets `count = 0` and passes straight
-//! through to Windows untouched without ever decoding or buffering characters.
+//! `SemicolonDetector` stores ZERO typed characters in memory or on disk (`size_of <= 16` bytes).
+//! Windows UI Automation (`inspect_focused_field_uia`) runs ONLY at the instant `;;` or `Ctrl+;`
+//! triggers to check `CurrentIsPassword()`, position the floating orb above the input box, and
+//! decide cleanly between **Entire Field (`Ctrl+Shift+Home` / `Ctrl+A`)** vs. **Current Paragraph
+//! (`Ctrl+Shift+Up`)** — with ZERO `Shift + Left` character-counting loops!
 
 use crate::config::SelectionScope;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
@@ -17,6 +18,12 @@ use std::time::{Duration, Instant};
 pub const PHRASEBAR_TAG: usize = 0x5048_5242; // "PHRB"
 pub const VK_SEMICOLON_US: u16 = 0xBA; // VK_OEM_1 (`;:` key)
 
+/// Threshold for `SelectionScope::SmartAuto`:
+/// - `<= 600` chars and `<= 2` non-empty paragraphs -> Chat / short input box -> `Ctrl+Shift+Home` / `Ctrl+A`
+/// - `> 600` chars or `3+` paragraphs -> Long email / document / editor -> `Ctrl+Shift+Up` (current paragraph only)
+pub const SMART_FIELD_CHAR_LIMIT: usize = 600;
+pub const SMART_FIELD_MAX_PARAGRAPHS: usize = 2;
+
 static HOOK_ENABLED: AtomicBool = AtomicBool::new(true);
 static HOOK_WINDOW_MS: AtomicU64 = AtomicU64::new(650);
 static SKIP_PASSWORDS: AtomicBool = AtomicBool::new(true);
@@ -24,9 +31,38 @@ static LIVE_STREAK: AtomicU8 = AtomicU8::new(0);
 static REPHRASE_BUSY: AtomicBool = AtomicBool::new(false);
 static CANCEL_REQUESTED: AtomicBool = AtomicBool::new(false);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TriggerKind {
+    /// Two consecutive unshifted `;` presses (`;;`): erases 1st `;` and auto-selects field or paragraph.
+    DoubleSemicolon,
+    /// `Ctrl + ;` while text is manually highlighted: rephrases exact manual highlight with zero Backspace.
+    ManualSelectionHotkey,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NativeSelectPlan {
+    /// Chat / short input field: `Ctrl + Shift + Home` (with `Ctrl + A` fallback).
+    EntireFieldToCursor,
+    /// Long multi-paragraph document / email: `Ctrl + Shift + Up` (with `Ctrl + Shift + Home` fallback).
+    CurrentParagraphOnly,
+    /// Explicit `Ctrl + ;`: user already highlighted the exact slice they want rephrased.
+    ManualHighlightOnly,
+}
+
+impl NativeSelectPlan {
+    pub fn badge_label(self) -> &'static str {
+        match self {
+            NativeSelectPlan::EntireFieldToCursor => "Whole Field",
+            NativeSelectPlan::CurrentParagraphOnly => "Paragraph",
+            NativeSelectPlan::ManualHighlightOnly => "Selection",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct TriggerSignal {
     pub fg_hwnd: isize,
+    pub kind: TriggerKind,
     pub anchor_x: i32,
     pub anchor_y: i32,
 }
@@ -34,14 +70,17 @@ pub struct TriggerSignal {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HookDecision {
     PassThrough,
-    TriggerAndSwallowSecondSemicolon,
+    SwallowKeyUp,
+    TriggerDoubleSemicolon,
+    TriggerManualHighlight,
     CancelActiveRephrase,
 }
 
-/// Provably buffer-free 2-semicolon finite-state detector (`size_of::<SemicolonDetector>() == 16`).
+/// Provably buffer-free 2-semicolon + `Ctrl+;` finite-state detector (`size_of <= 16` bytes).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SemicolonDetector {
     pub count: u8,
+    pub swallow_keyup: bool,
     pub first_at_ms: u64,
 }
 
@@ -51,12 +90,14 @@ impl SemicolonDetector {
         self.first_at_ms = 0;
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn feed_key(
         &mut self,
         vk: u16,
         is_key_down: bool,
         shift_down: bool,
-        ctrl_alt_win_down: bool,
+        ctrl_down: bool,
+        alt_or_win_down: bool,
         injected: bool,
         rephrase_busy: bool,
         now_ms: u64,
@@ -66,9 +107,13 @@ impl SemicolonDetector {
             return HookDecision::PassThrough;
         }
         if !is_key_down {
+            if vk == VK_SEMICOLON_US && self.swallow_keyup {
+                self.swallow_keyup = false;
+                return HookDecision::SwallowKeyUp;
+            }
             return HookDecision::PassThrough;
         }
-        // Allow pressing Escape while rephrasing is in progress to cancel and keep original text
+
         if rephrase_busy {
             self.reset();
             if vk == 0x1B {
@@ -77,7 +122,6 @@ impl SemicolonDetector {
             return HookDecision::PassThrough;
         }
 
-        // Ignore bare modifier presses themselves, but any modified combo resets the streak
         let is_modifier_vk = matches!(
             vk,
             0x10 | 0x11 | 0x12 | 0xA0 | 0xA1 | 0xA2 | 0xA3 | 0xA4 | 0xA5 | 0x5B | 0x5C
@@ -86,16 +130,23 @@ impl SemicolonDetector {
             return HookDecision::PassThrough;
         }
 
-        if ctrl_alt_win_down || shift_down || vk != VK_SEMICOLON_US {
-            // Shift + `;` is `:`, and any other letter/number/symbol immediately resets to 0!
+        // `Ctrl + ;` (without Shift/Alt/Win): explicit manual highlight rephrase!
+        if ctrl_down && !shift_down && !alt_or_win_down && vk == VK_SEMICOLON_US {
+            self.reset();
+            self.swallow_keyup = true;
+            return HookDecision::TriggerManualHighlight;
+        }
+
+        if ctrl_down || alt_or_win_down || shift_down || vk != VK_SEMICOLON_US {
             self.reset();
             return HookDecision::PassThrough;
         }
 
-        // Unshifted `;` key-down!
+        // Unshifted `;` key-down
         if self.count == 1 && now_ms.saturating_sub(self.first_at_ms) <= window_ms {
             self.reset();
-            HookDecision::TriggerAndSwallowSecondSemicolon
+            self.swallow_keyup = true;
+            HookDecision::TriggerDoubleSemicolon
         } else {
             self.count = 1;
             self.first_at_ms = now_ms;
@@ -128,105 +179,113 @@ pub fn is_cancel_requested() -> bool {
     CANCEL_REQUESTED.load(Ordering::Acquire)
 }
 
-/// Abbreviation- and decimal-safe trailing sentence splitter.
-/// Given the text before `;;`, returns `(untouched_prefix, sentence_to_rephrase)`.
-pub fn extract_target_sentence(paragraph: &str, scope: SelectionScope) -> Option<(String, String)> {
-    let clean = paragraph.strip_suffix(';').unwrap_or(paragraph);
-    let trimmed_end = clean.trim_end();
-    if trimmed_end.trim().is_empty() {
-        return None;
+/// Pure, deterministic decision rule for how far back `;;` selects — ZERO character counting!
+pub fn decide_native_selection(
+    scope: SelectionScope,
+    kind: TriggerKind,
+    uia_field_text: Option<&str>,
+) -> NativeSelectPlan {
+    if kind == TriggerKind::ManualSelectionHotkey {
+        return NativeSelectPlan::ManualHighlightOnly;
     }
+    match scope {
+        SelectionScope::EntireField => NativeSelectPlan::EntireFieldToCursor,
+        SelectionScope::CurrentParagraph => NativeSelectPlan::CurrentParagraphOnly,
+        SelectionScope::SmartAuto => {
+            let Some(raw) = uia_field_text else {
+                // Without UIA text inspection, `Ctrl+Shift+Up` safely selects the entire wrapped
+                // single-paragraph chat box (and falls back to `Ctrl+Shift+Home` on single-line inputs)
+                // without ever risking wiping a long multi-page document!
+                return NativeSelectPlan::CurrentParagraphOnly;
+            };
+            let cleaned = raw.trim().trim_end_matches(';').trim();
+            let char_count = cleaned.chars().count();
+            let non_empty_paragraphs = cleaned
+                .split('\n')
+                .filter(|line| !line.trim().is_empty())
+                .count();
 
-    if scope == SelectionScope::WholeParagraph {
-        let leading_ws_len = trimmed_end.len() - trimmed_end.trim_start().len();
-        let prefix = clean[..leading_ws_len].to_string();
-        let target = trimmed_end[leading_ws_len..].to_string();
-        return (!target.is_empty()).then_some((prefix, target));
-    }
-
-    // Trailing Sentence mode: scan for the last real sentence boundary (`.`, `!`, `?`, or `\n`)
-    // followed by whitespace and a new sentence.
-    let chars: Vec<(usize, char)> = trimmed_end.char_indices().collect();
-    let mut split_byte: Option<usize> = None;
-
-    for i in 0..chars.len() {
-        let (b_idx, ch) = chars[i];
-        if ch == '\n' {
-            let next_b = b_idx + ch.len_utf8();
-            if !trimmed_end[next_b..].trim().is_empty() {
-                split_byte = Some(next_b);
+            if char_count <= SMART_FIELD_CHAR_LIMIT
+                && non_empty_paragraphs <= SMART_FIELD_MAX_PARAGRAPHS
+            {
+                NativeSelectPlan::EntireFieldToCursor
+            } else {
+                NativeSelectPlan::CurrentParagraphOnly
             }
-            continue;
-        }
-        if !matches!(ch, '.' | '!' | '?') {
-            continue;
-        }
-        // Must be followed by at least one whitespace character and non-empty trailing text
-        let Some(&(after_punct_b, next_ch)) = chars.get(i + 1) else {
-            continue;
-        };
-        if !next_ch.is_whitespace() {
-            // Inside `v0.7.3`, `3.14`, `example.com`, etc. -> NOT a sentence end!
-            continue;
-        }
-
-        if ch == '.' && is_common_abbreviation(&trimmed_end[..b_idx]) {
-            continue;
-        }
-
-        // Advance past whitespace after `.` / `!` / `?`
-        let rest = &trimmed_end[after_punct_b..];
-        let ws_bytes = rest.len() - rest.trim_start().len();
-        let candidate_start = after_punct_b + ws_bytes;
-        if !trimmed_end[candidate_start..].trim().is_empty() {
-            split_byte = Some(candidate_start);
-        }
-    }
-
-    match split_byte {
-        Some(idx) => {
-            let prefix = clean[..idx].to_string();
-            let target = trimmed_end[idx..].to_string();
-            (!target.trim().is_empty()).then_some((prefix, target))
-        }
-        None => {
-            let leading_ws_len = trimmed_end.len() - trimmed_end.trim_start().len();
-            let prefix = clean[..leading_ws_len].to_string();
-            let target = trimmed_end[leading_ws_len..].to_string();
-            (!target.is_empty()).then_some((prefix, target))
         }
     }
 }
 
-fn is_common_abbreviation(before_dot: &str) -> bool {
-    let word = before_dot
-        .rsplit(|c: char| c.is_whitespace() || c == '(' || c == '[')
-        .next()
-        .unwrap_or("");
-    let lower = word.to_ascii_lowercase();
-    matches!(
-        lower.as_str(),
-        "mr" | "mrs"
-            | "ms"
-            | "dr"
-            | "prof"
-            | "sr"
-            | "jr"
-            | "vs"
-            | "etc"
-            | "e.g"
-            | "eg"
-            | "i.e"
-            | "ie"
-            | "approx"
-            | "dept"
-            | "est"
-            | "min"
-            | "max"
-            | "fig"
-            | "no"
-            | "st"
-    ) || (word.chars().count() == 1 && word.chars().all(|c| c.is_alphabetic()))
+#[derive(Clone, Debug, Default)]
+pub struct UiaFieldInfo {
+    pub is_password: bool,
+    pub field_text: Option<String>,
+    pub bounds: Option<(i32, i32, i32, i32)>,
+}
+
+/// Inspect ONLY the currently focused UI element via Windows UI Automation (`IUIAutomation`)
+/// at the exact moment `;;` or `Ctrl+;` fires.
+#[cfg(windows)]
+pub fn inspect_focused_field_uia() -> UiaFieldInfo {
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+    };
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, IUIAutomationTextPattern, IUIAutomationValuePattern,
+        UIA_TextPatternId, UIA_ValuePatternId,
+    };
+
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let Ok(uia) = CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
+        else {
+            return UiaFieldInfo::default();
+        };
+        let Ok(elem) = uia.GetFocusedElement() else {
+            return UiaFieldInfo::default();
+        };
+
+        let is_password = elem.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(false);
+        let bounds = elem.CurrentBoundingRectangle().ok().and_then(|r| {
+            let w = r.right - r.left;
+            let h = r.bottom - r.top;
+            (w > 8 && h > 8 && (r.left != 0 || r.top != 0)).then_some((r.left, r.top, r.right, r.bottom))
+        });
+
+        let mut field_text = None;
+        if !is_password {
+            if let Ok(tpat) = elem.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+                && let Ok(doc) = tpat.DocumentRange()
+                && let Ok(bstr) = doc.GetText(2048)
+            {
+                let s = bstr.to_string();
+                if !s.trim().is_empty() {
+                    field_text = Some(s);
+                }
+            }
+            if field_text.is_none()
+                && let Ok(vpat) =
+                    elem.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                && let Ok(bstr) = vpat.CurrentValue()
+            {
+                let s = bstr.to_string();
+                if !s.trim().is_empty() {
+                    field_text = Some(s);
+                }
+            }
+        }
+
+        UiaFieldInfo {
+            is_password,
+            field_text,
+            bounds,
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn inspect_focused_field_uia() -> UiaFieldInfo {
+    UiaFieldInfo::default()
 }
 
 #[cfg(windows)]
@@ -287,7 +346,8 @@ pub fn start_semicolon_hook(tx: Sender<TriggerSignal>) -> Result<(), String> {
                     kb.vkCode as u16,
                     is_down,
                     shift,
-                    ctrl || alt || win,
+                    ctrl,
+                    alt || win,
                     injected,
                     busy,
                     now_ms,
@@ -299,38 +359,44 @@ pub fn start_semicolon_hook(tx: Sender<TriggerSignal>) -> Result<(), String> {
 
             match decision {
                 HookDecision::PassThrough => CallNextHookEx(null_mut(), code, wparam, lparam),
+                HookDecision::SwallowKeyUp => 1,
                 HookDecision::CancelActiveRephrase => {
                     CANCEL_REQUESTED.store(true, Ordering::Release);
                     CallNextHookEx(null_mut(), code, wparam, lparam)
                 }
-                HookDecision::TriggerAndSwallowSecondSemicolon => {
+                HookDecision::TriggerDoubleSemicolon | HookDecision::TriggerManualHighlight => {
                     let fg = GetForegroundWindow();
                     if fg.is_null() {
                         return CallNextHookEx(null_mut(), code, wparam, lparam);
                     }
-                    // Skip Phrasebar's own window (except allow testing everywhere else) or password fields
                     let mut pid: u32 = 0;
                     GetWindowThreadProcessId(fg, &mut pid);
                     if pid == std::process::id() {
                         return CallNextHookEx(null_mut(), code, wparam, lparam);
                     }
                     if SKIP_PASSWORDS.load(Ordering::Relaxed)
-                        && is_focused_password_field(fg as isize)
+                        && is_focused_win32_password_field(fg as isize)
                     {
                         return CallNextHookEx(null_mut(), code, wparam, lparam);
                     }
 
-                    let (ax, ay) = locate_caret_anchor(fg as isize);
+                    let kind = if decision == HookDecision::TriggerManualHighlight {
+                        TriggerKind::ManualSelectionHotkey
+                    } else {
+                        TriggerKind::DoubleSemicolon
+                    };
+                    let (ax, ay) = locate_caret_anchor(fg as isize, None);
                     SIGNAL_TX.with(|slot| {
                         if let Some(sender) = slot.borrow().as_ref() {
                             let _ = sender.send(TriggerSignal {
                                 fg_hwnd: fg as isize,
+                                kind,
                                 anchor_x: ax,
                                 anchor_y: ay,
                             });
                         }
                     });
-                    // Swallow the 2nd `;` so only the 1st `;` needs a single Backspace!
+                    // Swallow the trigger `;` keystroke so it never lands in the focused text box!
                     1
                 }
             }
@@ -365,10 +431,8 @@ pub fn start_semicolon_hook(_tx: Sender<TriggerSignal>) -> Result<(), String> {
     Ok(())
 }
 
-/// Detect native Win32 password boxes (`ES_PASSWORD` = `0x0020` on `Edit` controls) so password
-/// inputs are never touched even if a password happens to contain `;;`.
 #[cfg(windows)]
-pub fn is_focused_password_field(fg_hwnd: isize) -> bool {
+pub fn is_focused_win32_password_field(fg_hwnd: isize) -> bool {
     use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GUITHREADINFO, GWL_STYLE, GetClassNameW, GetGUIThreadInfo, GetWindowLongW,
@@ -402,15 +466,14 @@ pub fn is_focused_password_field(fg_hwnd: isize) -> bool {
     }
 }
 
-#[cfg(not(windows))]
-pub fn is_focused_password_field(_fg_hwnd: isize) -> bool {
-    false
-}
-
-/// Locate the physical screen coordinates `(x, y)` right above the active text caret
-/// (falling back smoothly to the mouse pointer or bottom-center of the active chat window).
+/// Locate the physical screen coordinates `(x, y)` right above the active text caret or UIA
+/// focused chat input box (so the floating Constellation Orb lands right above where you're typing
+/// even in Slack, Chrome, Teams, WhatsApp, and VS Code when the mouse pointer is parked away!).
 #[cfg(windows)]
-pub fn locate_caret_anchor(fg_hwnd: isize) -> (i32, i32) {
+pub fn locate_caret_anchor(
+    fg_hwnd: isize,
+    uia_bounds: Option<(i32, i32, i32, i32)>,
+) -> (i32, i32) {
     use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
     use windows_sys::Win32::Graphics::Gdi::{
         ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
@@ -420,29 +483,43 @@ pub fn locate_caret_anchor(fg_hwnd: isize) -> (i32, i32) {
     };
 
     unsafe {
-        let mut pt = POINT { x: 400, y: 300 };
-        let mut found_caret = false;
+        let mut pt = POINT { x: 640, y: 360 };
+        let mut anchored = false;
 
-        let tid = GetWindowThreadProcessId(fg_hwnd as HWND, std::ptr::null_mut());
-        if tid != 0 {
-            let mut gti: GUITHREADINFO = std::mem::zeroed();
-            gti.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
-            if GetGUIThreadInfo(tid, &mut gti) != 0
-                && !gti.hwndCaret.is_null()
-                && (gti.rcCaret.right > gti.rcCaret.left || gti.rcCaret.bottom > gti.rcCaret.top)
-            {
-                let mut cp = POINT {
-                    x: gti.rcCaret.right,
-                    y: gti.rcCaret.top,
-                };
-                if ClientToScreen(gti.hwndCaret, &mut cp) != 0 && (cp.x != 0 || cp.y != 0) {
-                    pt = cp;
-                    found_caret = true;
+        // 1. Exact Win32 Caret (Notepad, RichEdit, native Win32/WPF inputs)
+        if fg_hwnd != 0 {
+            let tid = GetWindowThreadProcessId(fg_hwnd as HWND, std::ptr::null_mut());
+            if tid != 0 {
+                let mut gti: GUITHREADINFO = std::mem::zeroed();
+                gti.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
+                if GetGUIThreadInfo(tid, &mut gti) != 0
+                    && !gti.hwndCaret.is_null()
+                    && (gti.rcCaret.right > gti.rcCaret.left || gti.rcCaret.bottom > gti.rcCaret.top)
+                {
+                    let mut cp = POINT {
+                        x: gti.rcCaret.right,
+                        y: gti.rcCaret.top,
+                    };
+                    if ClientToScreen(gti.hwndCaret, &mut cp) != 0 && (cp.x != 0 || cp.y != 0) {
+                        pt = cp;
+                        anchored = true;
+                    }
                 }
             }
         }
 
-        if !found_caret {
+        // 2. UI Automation focused control bounds (Chrome, Edge, Slack, Teams, WhatsApp, VS Code)
+        if !anchored
+            && let Some((left, top, right, bottom)) = uia_bounds
+        {
+            let h = bottom - top;
+            pt.x = left + ((right - left) / 2).min(240);
+            pt.y = if h <= 220 { top } else { bottom - 80 };
+            anchored = true;
+        }
+
+        // 3. Mouse cursor / active window fallback
+        if !anchored {
             let mut cursor = POINT { x: 0, y: 0 };
             let mut wr = RECT {
                 left: 0,
@@ -451,7 +528,7 @@ pub fn locate_caret_anchor(fg_hwnd: isize) -> (i32, i32) {
                 bottom: 0,
             };
             let has_cursor = GetCursorPos(&mut cursor) != 0;
-            let has_win = GetWindowRect(fg_hwnd as HWND, &mut wr) != 0;
+            let has_win = fg_hwnd != 0 && GetWindowRect(fg_hwnd as HWND, &mut wr) != 0;
             if has_cursor
                 && has_win
                 && cursor.x >= wr.left
@@ -459,8 +536,7 @@ pub fn locate_caret_anchor(fg_hwnd: isize) -> (i32, i32) {
                 && cursor.y >= wr.top
                 && cursor.y <= wr.bottom
             {
-                pt.x = cursor.x;
-                pt.y = cursor.y;
+                pt = cursor;
             } else if has_win {
                 pt.x = wr.left + (wr.right - wr.left) / 2;
                 pt.y = (wr.bottom - 110).max(wr.top + 72);
@@ -469,13 +545,12 @@ pub fn locate_caret_anchor(fg_hwnd: isize) -> (i32, i32) {
             }
         }
 
-        // Clamp inside the active monitor work area so the floating animated capsule never clips
         let mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
         let mut mi: MONITORINFO = std::mem::zeroed();
         mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
         if !mon.is_null() && GetMonitorInfoW(mon, &mut mi) != 0 {
             let r = mi.rcWork;
-            let x = pt.x.clamp(r.left + 170, (r.right - 170).max(r.left + 170));
+            let x = pt.x.clamp(r.left + 184, (r.right - 184).max(r.left + 184));
             let y = if pt.y - 68 >= r.top + 12 {
                 pt.y - 68
             } else {
@@ -489,7 +564,10 @@ pub fn locate_caret_anchor(fg_hwnd: isize) -> (i32, i32) {
 }
 
 #[cfg(not(windows))]
-pub fn locate_caret_anchor(_fg_hwnd: isize) -> (i32, i32) {
+pub fn locate_caret_anchor(
+    _fg_hwnd: isize,
+    _uia_bounds: Option<(i32, i32, i32, i32)>,
+) -> (i32, i32) {
     (640, 360)
 }
 
@@ -519,7 +597,9 @@ pub fn monitor_dpi_at(_x: i32, _y: i32) -> u32 {
 }
 
 pub struct CapturedSelection {
-    pub target_sentence: String,
+    pub target_text: String,
+    pub plan_used: NativeSelectPlan,
+    pub anchor: (i32, i32),
     pub saved_clipboard_text: Option<String>,
 }
 
@@ -562,18 +642,51 @@ fn send_keys(seq: &[windows_sys::Win32::UI::Input::KeyboardAndMouse::INPUT]) {
     }
 }
 
-/// 1. Erase the first `;` (the second `;` was swallowed by our hook).
-/// 2. Select the preceding text in the focused chat/input field and read it via clipboard
-///    (saving & preserving the user's prior clipboard).
-/// 3. Narrow the visible blue selection to ONLY `target_sentence` so the user watches the
-///    exact sentence highlight while Phrasebar's animated orb rephrases it!
+#[cfg(windows)]
+fn wait_for_physical_modifiers_released(max_wait_ms: u64) {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, VK_CONTROL, VK_MENU, VK_SHIFT,
+    };
+    let deadline = Instant::now() + Duration::from_millis(max_wait_ms);
+    while Instant::now() < deadline {
+        unsafe {
+            let ctrl = (GetAsyncKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0;
+            let shift = (GetAsyncKeyState(VK_SHIFT as i32) as u16 & 0x8000) != 0;
+            let alt = (GetAsyncKeyState(VK_MENU as i32) as u16 & 0x8000) != 0;
+            if !ctrl && !shift && !alt {
+                break;
+            }
+        }
+        thread::sleep(Duration::from_millis(12));
+    }
+}
+
+#[cfg(windows)]
+fn copy_current_selection(cb: &mut arboard::Clipboard, sentinel: &str) -> Option<String> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_C, VK_CONTROL};
+    send_keys(&[
+        make_key(VK_CONTROL, false),
+        make_key(VK_C, false),
+        make_key(VK_C, true),
+        make_key(VK_CONTROL, true),
+    ]);
+    wait_for_copied_text(cb, sentinel, Duration::from_millis(170))
+}
+
+/// Atomic, zero-cursor-counting capture & visual highlight engine (`v0.1.1`):
+/// - Queries `inspect_focused_field_uia()` ONCE right now to check `is_password` (including browser
+///   `<input type="password">`), anchor the Constellation Pill above the input box, and pick
+///   `EntireFieldToCursor` (`Ctrl+Shift+Home` / `Ctrl+A`) vs. `CurrentParagraphOnly` (`Ctrl+Shift+Up`).
+/// - Sends ZERO `Shift + Left` loops, eliminating wrapped-line, emoji, `@mention`, and Electron drift.
 #[cfg(windows)]
 pub fn capture_and_highlight_sentence(
     fg_hwnd: isize,
     scope: SelectionScope,
+    kind: TriggerKind,
+    skip_passwords: bool,
 ) -> Result<CapturedSelection, String> {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        VK_BACK, VK_C, VK_CONTROL, VK_HOME, VK_LEFT, VK_RIGHT, VK_SHIFT, VK_UP,
+        VK_A, VK_BACK, VK_CONTROL, VK_HOME, VK_RIGHT, VK_SHIFT, VK_UP,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
@@ -583,119 +696,146 @@ pub fn capture_and_highlight_sentence(
         }
     }
 
+    let uia = inspect_focused_field_uia();
+    if skip_passwords && uia.is_password {
+        return Err("Skipped password field.".into());
+    }
+    let anchor = locate_caret_anchor(fg_hwnd, uia.bounds);
+    let plan = decide_native_selection(scope, kind, uia.field_text.as_deref());
+
     let mut cb = arboard::Clipboard::new().map_err(|e| format!("Clipboard unavailable: {e}"))?;
     let saved_clipboard_text = cb.get_text().ok();
-    let sentinel = "__PHRASEBAR_EMPTY__";
+    let sentinel = "__PHRASEBAR_EMPTY_V011__";
     let _ = cb.set_text(sentinel);
 
-    // Wait briefly for `;` key-up to settle, then delete the 1st `;`
-    thread::sleep(Duration::from_millis(22));
-    send_keys(&[make_key(VK_BACK, false), make_key(VK_BACK, true)]);
-    thread::sleep(Duration::from_millis(24));
-
-    // Attempt 1: `Ctrl + Shift + Up` selects from caret to start of current paragraph (even across wrapped lines!)
-    send_keys(&[
-        make_key(VK_CONTROL, false),
-        make_key(VK_SHIFT, false),
-        make_key(VK_UP, false),
-        make_key(VK_UP, true),
-        make_key(VK_SHIFT, true),
-        make_key(VK_CONTROL, true),
-    ]);
-    thread::sleep(Duration::from_millis(26));
-    send_keys(&[
-        make_key(VK_CONTROL, false),
-        make_key(VK_C, false),
-        make_key(VK_C, true),
-        make_key(VK_CONTROL, true),
-    ]);
-
-    let mut paragraph = wait_for_copied_text(&mut cb, sentinel, Duration::from_millis(110));
-
-    // Fallback for single-line `<input type="text">` controls where `Ctrl+Shift+Up` is ignored: use `Shift + Home`
-    if paragraph.is_none() {
-        send_keys(&[
-            make_key(VK_SHIFT, false),
-            make_key(VK_HOME, false),
-            make_key(VK_HOME, true),
-            make_key(VK_SHIFT, true),
-        ]);
-        thread::sleep(Duration::from_millis(26));
-        send_keys(&[
-            make_key(VK_CONTROL, false),
-            make_key(VK_C, false),
-            make_key(VK_C, true),
-            make_key(VK_CONTROL, true),
-        ]);
-        paragraph = wait_for_copied_text(&mut cb, sentinel, Duration::from_millis(120));
-    }
-
-    let Some(raw_para) = paragraph else {
-        restore_clipboard(&mut cb, saved_clipboard_text.as_deref());
-        return Err("No sentence found before ;; in the active input.".into());
-    };
-
-    // If a stray trailing `;` was still captured, erase it once before narrowing selection
-    if raw_para.ends_with(';') {
-        let cleaned = raw_para.trim_end_matches(';').to_string();
-        if cleaned.trim().is_empty() {
+    match plan {
+        NativeSelectPlan::ManualHighlightOnly => {
+            // Wait briefly for the user's physical `Ctrl` release after `Ctrl + ;`
+            wait_for_physical_modifiers_released(280);
+            let Some(selected) = copy_current_selection(&mut cb, sentinel) else {
+                restore_clipboard(&mut cb, saved_clipboard_text.as_deref());
+                return Err("Highlight text first, then press Ctrl+;".into());
+            };
+            let cleaned = selected.trim().to_string();
+            if cleaned.is_empty() {
+                restore_clipboard(&mut cb, saved_clipboard_text.as_deref());
+                return Err("Highlighted text is empty.".into());
+            }
+            Ok(CapturedSelection {
+                target_text: cleaned,
+                plan_used: plan,
+                anchor,
+                saved_clipboard_text,
+            })
+        }
+        NativeSelectPlan::EntireFieldToCursor => {
+            // Let `;` #1 commit cleanly in Electron/Chrome, then delete `;` #1 with one Backspace
+            thread::sleep(Duration::from_millis(42));
             send_keys(&[make_key(VK_BACK, false), make_key(VK_BACK, true)]);
-            restore_clipboard(&mut cb, saved_clipboard_text.as_deref());
-            return Err("No sentence found before ;;.".into());
+            thread::sleep(Duration::from_millis(52));
+
+            // 1. `Ctrl + Shift + Home`: selects from cursor all the way to start of this input field
+            send_keys(&[
+                make_key(VK_CONTROL, false),
+                make_key(VK_SHIFT, false),
+                make_key(VK_HOME, false),
+                make_key(VK_HOME, true),
+                make_key(VK_SHIFT, true),
+                make_key(VK_CONTROL, true),
+            ]);
+            thread::sleep(Duration::from_millis(42));
+            let mut captured = copy_current_selection(&mut cb, sentinel);
+
+            // 2. Fallback to `Ctrl + A` if a custom control ignores `Ctrl + Shift + Home`
+            if captured.is_none() {
+                send_keys(&[
+                    make_key(VK_CONTROL, false),
+                    make_key(VK_A, false),
+                    make_key(VK_A, true),
+                    make_key(VK_CONTROL, true),
+                ]);
+                thread::sleep(Duration::from_millis(42));
+                captured = copy_current_selection(&mut cb, sentinel);
+            }
+
+            let Some(raw) = captured else {
+                restore_clipboard(&mut cb, saved_clipboard_text.as_deref());
+                return Err("No text found before ;; in this field.".into());
+            };
+            let cleaned = raw.trim_end_matches(';').trim().to_string();
+            if cleaned.is_empty() {
+                send_keys(&[make_key(VK_RIGHT, false), make_key(VK_RIGHT, true)]);
+                restore_clipboard(&mut cb, saved_clipboard_text.as_deref());
+                return Err("Nothing to rephrase before ;;.".into());
+            }
+
+            Ok(CapturedSelection {
+                target_text: cleaned,
+                plan_used: plan,
+                anchor,
+                saved_clipboard_text,
+            })
         }
-        let _ = cb.set_text(&cleaned);
-        send_keys(&[
-            make_key(VK_CONTROL, false),
-            make_key(VK_HOME - VK_HOME + 0x56, false), // VK_V
-            make_key(0x56, true),
-            make_key(VK_CONTROL, true),
-        ]);
-        thread::sleep(Duration::from_millis(24));
-        // Re-select cleaned paragraph
-        let char_count = cleaned.chars().count().min(1200);
-        let mut reselect = Vec::with_capacity(2 + char_count * 2);
-        reselect.push(make_key(VK_SHIFT, false));
-        for _ in 0..char_count {
-            reselect.push(make_key(VK_LEFT, false));
-            reselect.push(make_key(VK_LEFT, true));
+        NativeSelectPlan::CurrentParagraphOnly => {
+            thread::sleep(Duration::from_millis(42));
+            send_keys(&[make_key(VK_BACK, false), make_key(VK_BACK, true)]);
+            thread::sleep(Duration::from_millis(52));
+
+            // 1. `Ctrl + Shift + Up`: selects current paragraph back to previous newline across all wrapped lines
+            send_keys(&[
+                make_key(VK_CONTROL, false),
+                make_key(VK_SHIFT, false),
+                make_key(VK_UP, false),
+                make_key(VK_UP, true),
+                make_key(VK_SHIFT, true),
+                make_key(VK_CONTROL, true),
+            ]);
+            thread::sleep(Duration::from_millis(42));
+            let mut captured = copy_current_selection(&mut cb, sentinel);
+
+            // 2. Fallback for single-line `<input>` fields that ignore `Up`: `Ctrl + Shift + Home`
+            let mut actual_plan = plan;
+            if captured.is_none() {
+                send_keys(&[
+                    make_key(VK_CONTROL, false),
+                    make_key(VK_SHIFT, false),
+                    make_key(VK_HOME, false),
+                    make_key(VK_HOME, true),
+                    make_key(VK_SHIFT, true),
+                    make_key(VK_CONTROL, true),
+                ]);
+                thread::sleep(Duration::from_millis(42));
+                captured = copy_current_selection(&mut cb, sentinel);
+                actual_plan = NativeSelectPlan::EntireFieldToCursor;
+            }
+
+            let Some(raw) = captured else {
+                restore_clipboard(&mut cb, saved_clipboard_text.as_deref());
+                return Err("No paragraph found before ;;.".into());
+            };
+            let cleaned = raw.trim_end_matches(';').trim().to_string();
+            if cleaned.is_empty() {
+                send_keys(&[make_key(VK_RIGHT, false), make_key(VK_RIGHT, true)]);
+                restore_clipboard(&mut cb, saved_clipboard_text.as_deref());
+                return Err("Nothing to rephrase before ;;.".into());
+            }
+
+            Ok(CapturedSelection {
+                target_text: cleaned,
+                plan_used: actual_plan,
+                anchor,
+                saved_clipboard_text,
+            })
         }
-        reselect.push(make_key(VK_SHIFT, true));
-        send_keys(&reselect);
     }
-
-    let Some((prefix, target_sentence)) = extract_target_sentence(&raw_para, scope) else {
-        send_keys(&[make_key(VK_RIGHT, false), make_key(VK_RIGHT, true)]);
-        restore_clipboard(&mut cb, saved_clipboard_text.as_deref());
-        return Err("Nothing to rephrase before ;;.".into());
-    };
-
-    // If there are earlier sentences in the same paragraph (`!prefix.is_empty()`), collapse to the
-    // right end and highlight ONLY `target_sentence` (`Shift + Left` x N) so earlier text is safe!
-    if !prefix.is_empty() {
-        send_keys(&[make_key(VK_RIGHT, false), make_key(VK_RIGHT, true)]);
-        thread::sleep(Duration::from_millis(14));
-        let count = target_sentence.chars().count().min(1500);
-        let mut seq = Vec::with_capacity(2 + count * 2);
-        seq.push(make_key(VK_SHIFT, false));
-        for _ in 0..count {
-            seq.push(make_key(VK_LEFT, false));
-            seq.push(make_key(VK_LEFT, true));
-        }
-        seq.push(make_key(VK_SHIFT, true));
-        send_keys(&seq);
-        thread::sleep(Duration::from_millis(16));
-    }
-
-    Ok(CapturedSelection {
-        target_sentence,
-        saved_clipboard_text,
-    })
 }
 
 #[cfg(not(windows))]
 pub fn capture_and_highlight_sentence(
     _fg_hwnd: isize,
     _scope: SelectionScope,
+    _kind: TriggerKind,
+    _skip_passwords: bool,
 ) -> Result<CapturedSelection, String> {
     Err("Windows required".into())
 }
@@ -730,8 +870,8 @@ fn restore_clipboard(cb: &mut arboard::Clipboard, saved: Option<&str>) {
     }
 }
 
-/// Paste `rephrased` over the currently highlighted sentence in `fg_hwnd`, then restore the user's
-/// prior clipboard cleanly so `;;` leaves zero clipboard trace.
+/// Paste `rephrased` over the currently highlighted field/paragraph/selection in `fg_hwnd`,
+/// then restore the user's prior clipboard untouched.
 #[cfg(windows)]
 pub fn replace_highlighted_sentence(
     fg_hwnd: isize,
@@ -743,15 +883,19 @@ pub fn replace_highlighted_sentence(
 
     unsafe {
         if GetForegroundWindow() as isize != fg_hwnd {
-            return Err("Target chat window lost focus — skipped paste to protect other windows.".into());
+            return Err(
+                "Target chat window lost focus — skipped paste to protect other windows.".into(),
+            );
         }
     }
+
+    wait_for_physical_modifiers_released(220);
 
     let mut cb = arboard::Clipboard::new().map_err(|e| format!("Clipboard error: {e}"))?;
     cb.set_text(rephrased)
         .map_err(|e| format!("Failed writing rephrased text to clipboard: {e}"))?;
 
-    thread::sleep(Duration::from_millis(18));
+    thread::sleep(Duration::from_millis(22));
     send_keys(&[
         make_key(VK_CONTROL, false),
         make_key(VK_V, false),
@@ -759,7 +903,7 @@ pub fn replace_highlighted_sentence(
         make_key(VK_CONTROL, true),
     ]);
 
-    thread::sleep(Duration::from_millis(160));
+    thread::sleep(Duration::from_millis(170));
     restore_clipboard(&mut cb, saved_clipboard);
     Ok(())
 }
@@ -773,7 +917,7 @@ pub fn replace_highlighted_sentence(
     Ok(())
 }
 
-/// Collapse the active selection back to the end of the original sentence without changing any text.
+/// Collapse the active selection back to the right edge without modifying any text.
 #[cfg(windows)]
 pub fn collapse_selection_keep_original(fg_hwnd: isize, saved_clipboard: Option<&str>) {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_RIGHT;
@@ -792,8 +936,6 @@ pub fn collapse_selection_keep_original(fg_hwnd: isize, saved_clipboard: Option<
 #[cfg(not(windows))]
 pub fn collapse_selection_keep_original(_fg_hwnd: isize, _saved_clipboard: Option<&str>) {}
 
-/// Configure frameless floating GPUI `WindowKind::PopUp` HWNDs on Windows 11 DWM so they never
-/// steal focus, never activate on show, and have zero 1px OS border ring.
 #[cfg(windows)]
 pub fn style_floating_popup_hwnds(target_pos: Option<(i32, i32)>) {
     use std::ffi::c_void;
@@ -893,81 +1035,107 @@ mod tests {
     use super::*;
 
     #[test]
-    fn detector_stores_zero_characters_and_only_fires_on_consecutive_unshifted_semicolons() {
+    fn detector_stores_zero_characters_and_handles_double_semicolon_and_ctrl_semicolon() {
         assert!(std::mem::size_of::<SemicolonDetector>() <= 16);
         let mut d = SemicolonDetector::default();
 
         // Normal password/chat typing never increments count
         for (idx, vk) in [0x48u16, 0x45, 0x4C, 0x4C, 0x4F, 0x31, 0x32].iter().enumerate() {
             assert_eq!(
-                d.feed_key(*vk, true, false, false, false, false, idx as u64 * 40, 650),
+                d.feed_key(
+                    *vk,
+                    true,
+                    false,
+                    false,
+                    false,
+                    false,
+                    false,
+                    idx as u64 * 40,
+                    650
+                ),
                 HookDecision::PassThrough
             );
             assert_eq!(d.count, 0);
         }
 
-        // Colon (`Shift + ;`) never increments count
+        // Colon (`Shift + ;`) never triggers
         assert_eq!(
-            d.feed_key(VK_SEMICOLON_US, true, true, false, false, false, 500, 650),
+            d.feed_key(VK_SEMICOLON_US, true, true, false, false, false, false, 500, 650),
             HookDecision::PassThrough
         );
         assert_eq!(d.count, 0);
 
-        // Single `;` sets count=1, then a space resets count=0
+        // `Ctrl + ;` triggers manual highlight mode immediately and swallows its key-up
         assert_eq!(
-            d.feed_key(VK_SEMICOLON_US, true, false, false, false, false, 1000, 650),
+            d.feed_key(VK_SEMICOLON_US, true, false, true, false, false, false, 700, 650),
+            HookDecision::TriggerManualHighlight
+        );
+        assert_eq!(
+            d.feed_key(VK_SEMICOLON_US, false, false, true, false, false, false, 730, 650),
+            HookDecision::SwallowKeyUp
+        );
+
+        // Rapid `;;` within 650 ms triggers double-semicolon mode and swallows 2nd `;` key-up
+        assert_eq!(
+            d.feed_key(VK_SEMICOLON_US, true, false, false, false, false, false, 1000, 650),
             HookDecision::PassThrough
         );
         assert_eq!(d.count, 1);
         assert_eq!(
-            d.feed_key(0x20, true, false, false, false, false, 1120, 650),
-            HookDecision::PassThrough
+            d.feed_key(VK_SEMICOLON_US, true, false, false, false, false, false, 1180, 650),
+            HookDecision::TriggerDoubleSemicolon
         );
         assert_eq!(d.count, 0);
-
-        // Expired single `;` (> 650 ms gap) starts a new streak instead of triggering
         assert_eq!(
-            d.feed_key(VK_SEMICOLON_US, true, false, false, false, false, 2000, 650),
-            HookDecision::PassThrough
+            d.feed_key(VK_SEMICOLON_US, false, false, false, false, false, false, 1210, 650),
+            HookDecision::SwallowKeyUp
         );
-        assert_eq!(
-            d.feed_key(VK_SEMICOLON_US, true, false, false, false, false, 2900, 650),
-            HookDecision::PassThrough
-        );
-        assert_eq!(d.count, 1);
-
-        // Rapid second `;` within 650 ms triggers and swallows the second `;`!
-        assert_eq!(
-            d.feed_key(VK_SEMICOLON_US, true, false, false, false, false, 3100, 650),
-            HookDecision::TriggerAndSwallowSecondSemicolon
-        );
-        assert_eq!(d.count, 0);
     }
 
     #[test]
-    fn extracts_only_trailing_sentence_without_breaking_on_versions_or_abbreviations() {
-        let (p1, s1) = extract_target_sentence(
-            "Hi Rahul, builds are green. can u check why v0.7.3 failed e.g. on staging",
-            SelectionScope::LastSentence,
-        )
-        .expect("split multi-sentence");
-        assert_eq!(p1, "Hi Rahul, builds are green. ");
-        assert_eq!(s1, "can u check why v0.7.3 failed e.g. on staging");
+    fn smart_auto_picks_entire_field_for_chats_and_current_paragraph_for_long_docs() {
+        // 1. Multi-sentence Slack / WhatsApp chat draft (<= 600 chars, <= 2 paragraphs) -> EntireFieldToCursor!
+        let chat_draft =
+            "hey team deploy failed on staging. webhook secret expired yesterday. rerunning now;";
+        assert_eq!(
+            decide_native_selection(
+                SelectionScope::SmartAuto,
+                TriggerKind::DoubleSemicolon,
+                Some(chat_draft),
+            ),
+            NativeSelectPlan::EntireFieldToCursor
+        );
 
-        let (p2, s2) = extract_target_sentence(
-            "hey pls send the deck before 5pm;",
-            SelectionScope::LastSentence,
-        )
-        .expect("single sentence with first semicolon");
-        assert_eq!(p2, "");
-        assert_eq!(s2, "hey pls send the deck before 5pm");
+        // 2. Multi-paragraph email / document (3+ paragraphs) -> CurrentParagraphOnly!
+        let email_body = "Hi Rahul,\n\nThanks for the update earlier.\n\ni checked the logs and we need to rotate the token;";
+        assert_eq!(
+            decide_native_selection(
+                SelectionScope::SmartAuto,
+                TriggerKind::DoubleSemicolon,
+                Some(email_body),
+            ),
+            NativeSelectPlan::CurrentParagraphOnly
+        );
 
-        let (p3, s3) = extract_target_sentence(
-            "First sentence. Second rough sentence",
-            SelectionScope::WholeParagraph,
-        )
-        .expect("whole paragraph");
-        assert_eq!(p3, "");
-        assert_eq!(s3, "First sentence. Second rough sentence");
+        // 3. Long single-block document (> 600 chars) -> CurrentParagraphOnly!
+        let long_doc = "a".repeat(650);
+        assert_eq!(
+            decide_native_selection(
+                SelectionScope::SmartAuto,
+                TriggerKind::DoubleSemicolon,
+                Some(&long_doc),
+            ),
+            NativeSelectPlan::CurrentParagraphOnly
+        );
+
+        // 4. Explicit `Ctrl + ;` always uses ManualHighlightOnly regardless of scope!
+        assert_eq!(
+            decide_native_selection(
+                SelectionScope::EntireField,
+                TriggerKind::ManualSelectionHotkey,
+                Some(&long_doc),
+            ),
+            NativeSelectPlan::ManualHighlightOnly
+        );
     }
 }

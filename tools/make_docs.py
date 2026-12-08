@@ -145,8 +145,8 @@ def build_cover(studio_shot: Image.Image) -> Image.Image:
     f_sub = load_font("Inter-400.ttf", 23)
     f_pill = load_font("Inter-600.ttf", 20)
 
-    headline = "Type ;; anywhere to rephrase locally on GPU"
-    sub1 = "Highlights your trailing sentence & polishes in-place with open GGUF models."
+    headline = "Type ;; or Ctrl+; to rephrase locally on GPU"
+    sub1 = "Smart UIA selects Whole Field in chats & Current Paragraph in long docs."
     sub2 = "Zero keylogging (0-byte buffer) · Animated caret orb · 100% Rust + GPUI."
 
     draw.text((left_x + 156, 188), "phrasebar", font=f_brand, fill=(248, 250, 252, 255))
@@ -164,9 +164,9 @@ def build_cover(studio_shot: Image.Image) -> Image.Image:
         assert right_edge <= max_left_col_right, f"Text '{txt}' right={right_edge} > {max_left_col_right}"
 
     pill_rows = [
-        ["Zero-Keylogging ;; Trigger", "Animated Caret Constellation"],
+        ["Zero-Keylogging ;; & Ctrl+;", "Smart Field / Paragraph UIA"],
         ["Qwen 3 · Qwen 2.5 · Sarvam 4B", "Built-in llama.cpp Vulkan GPU"],
-        ["Trailing Sentence Selection", "Starts at Windows Sign-In"],
+        ["Animated Caret Constellation", "Starts at Windows Sign-In"],
     ]
     py = 572
     for row in pill_rows:

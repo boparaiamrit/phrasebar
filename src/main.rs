@@ -180,7 +180,7 @@ pub fn preview_floating_pill(cx: &mut App) {
     let style_label = app(cx).cfg.style.label().to_string();
     let tx = app(cx).worker_tx.clone();
     let (_, ax, ay) = (0isize, 760i32, 160i32);
-    let anchor = trigger::locate_caret_anchor(0);
+    let anchor = trigger::locate_caret_anchor(0, None);
     let pos = if anchor.0 > 0 && anchor.1 > 0 {
         anchor
     } else {
@@ -333,21 +333,29 @@ fn spawn_trigger_worker(
                 }
 
                 trigger::set_rephrase_busy(true);
-                let anchor = (sig.anchor_x, sig.anchor_y);
+                let fallback_anchor = (sig.anchor_x, sig.anchor_y);
 
-                let captured = match trigger::capture_and_highlight_sentence(sig.fg_hwnd, cfg.scope)
-                {
+                let captured = match trigger::capture_and_highlight_sentence(
+                    sig.fg_hwnd,
+                    cfg.scope,
+                    sig.kind,
+                    cfg.skip_password_fields,
+                ) {
                     Ok(c) => c,
                     Err(msg) => {
-                        let _ = tx.send(WorkerEvent::Float(FloatStatus::Notice {
-                            title: msg,
-                            anchor,
-                            hide_at: Instant::now() + Duration::from_millis(1200),
-                        }));
+                        if msg != "Skipped password field." {
+                            let _ = tx.send(WorkerEvent::Float(FloatStatus::Notice {
+                                title: msg,
+                                anchor: fallback_anchor,
+                                hide_at: Instant::now() + Duration::from_millis(1250),
+                            }));
+                        }
                         trigger::set_rephrase_busy(false);
                         continue;
                     }
                 };
+                let anchor = captured.anchor;
+                let plan_badge = captured.plan_used.badge_label();
 
                 // Auto-download built-in engine & model seamlessly on first `;;` if missing!
                 if llama_engine::check_readiness(cfg.model) != RuntimeReadiness::Ready {
@@ -385,15 +393,15 @@ fn spawn_trigger_worker(
 
                 let _ = tx.send(WorkerEvent::Float(FloatStatus::Rephrasing {
                     model_badge: cfg.model.short_badge().into(),
-                    style_label: cfg.style.label().into(),
-                    preview: captured.target_sentence.clone(),
+                    style_label: format!("{} · {plan_badge}", cfg.style.label()),
+                    preview: captured.target_text.clone(),
                     anchor,
                 }));
 
                 let outcome = rewrite::rephrase_sentence(
                     cfg.model,
                     cfg.use_gpu,
-                    &captured.target_sentence,
+                    &captured.target_text,
                     cfg.style,
                     &cfg.target_language,
                     &cfg.custom_rule,
@@ -426,7 +434,7 @@ fn spawn_trigger_worker(
                                     on_gpu: done.used_gpu,
                                     original_opt: cfg
                                         .ram_undo_history
-                                        .then_some(captured.target_sentence),
+                                        .then_some(captured.target_text),
                                 });
                                 let _ = tx.send(WorkerEvent::Float(FloatStatus::Polished {
                                     elapsed_ms: done.elapsed_ms,
