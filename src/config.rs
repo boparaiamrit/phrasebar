@@ -447,12 +447,80 @@ pub fn data_dir() -> PathBuf {
     {
         return dir.join("phrasebar-data");
     }
+    #[cfg(windows)]
     if let Ok(local) = std::env::var("LOCALAPPDATA")
         && !local.trim().is_empty()
     {
         return PathBuf::from(local).join("phrasebar");
     }
+    #[cfg(target_os = "macos")]
+    if let Ok(home) = std::env::var("HOME")
+        && !home.trim().is_empty()
+    {
+        return PathBuf::from(home)
+            .join("Library")
+            .join("Application Support")
+            .join("phrasebar");
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Ok(xdg) = std::env::var("XDG_DATA_HOME")
+            && !xdg.trim().is_empty()
+        {
+            return PathBuf::from(xdg).join("phrasebar");
+        }
+        if let Ok(home) = std::env::var("HOME")
+            && !home.trim().is_empty()
+        {
+            return PathBuf::from(home)
+                .join(".local")
+                .join("share")
+                .join("phrasebar");
+        }
+    }
     PathBuf::from(".").join("phrasebar-data")
+}
+
+pub fn sibling_voicebar_dir() -> Option<PathBuf> {
+    if is_portable_mode() {
+        return None;
+    }
+    #[cfg(windows)]
+    if let Ok(local) = std::env::var("LOCALAPPDATA")
+        && !local.trim().is_empty()
+    {
+        return Some(PathBuf::from(local).join("voicebar"));
+    }
+    #[cfg(target_os = "macos")]
+    if let Ok(home) = std::env::var("HOME")
+        && !home.trim().is_empty()
+    {
+        return Some(
+            PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+                .join("voicebar"),
+        );
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Ok(xdg) = std::env::var("XDG_DATA_HOME")
+            && !xdg.trim().is_empty()
+        {
+            return Some(PathBuf::from(xdg).join("voicebar"));
+        }
+        if let Ok(home) = std::env::var("HOME")
+            && !home.trim().is_empty()
+        {
+            return Some(
+                PathBuf::from(home)
+                    .join(".local")
+                    .join("share")
+                    .join("voicebar"),
+            );
+        }
+    }
+    None
 }
 
 pub fn settings_file_path() -> PathBuf {
@@ -478,15 +546,8 @@ pub fn resolve_existing_model_path(model: RewriteModel) -> Option<PathBuf> {
     if is_valid_gguf_file(&primary) {
         return Some(primary);
     }
-    if !is_portable_mode()
-        && let Ok(local) = std::env::var("LOCALAPPDATA")
-        && !local.trim().is_empty()
-    {
-        let shared = PathBuf::from(local)
-            .join("voicebar")
-            .join("models")
-            .join("llm")
-            .join(model.gguf_filename());
+    if let Some(vb) = sibling_voicebar_dir() {
+        let shared = vb.join("models").join("llm").join(model.gguf_filename());
         if is_valid_gguf_file(&shared) {
             return Some(shared);
         }
@@ -520,11 +581,6 @@ pub fn is_autostart_enabled() -> bool {
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false)
-}
-
-#[cfg(not(windows))]
-pub fn is_autostart_enabled() -> bool {
-    false
 }
 
 #[cfg(windows)]
@@ -562,12 +618,99 @@ pub fn set_autostart(enable: bool) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(not(windows))]
-pub fn set_autostart(_enable: bool) -> Result<(), String> {
-    Ok(())
+#[cfg(target_os = "macos")]
+fn launch_agent_path() -> Option<PathBuf> {
+    std::env::var("HOME").ok().map(|h| {
+        PathBuf::from(h)
+            .join("Library")
+            .join("LaunchAgents")
+            .join("dev.phrasebar.app.plist")
+    })
 }
 
-/// Register Start-at-Windows-Login by default (`--background`) whenever `cfg.start_at_login` is true.
+#[cfg(target_os = "macos")]
+pub fn is_autostart_enabled() -> bool {
+    launch_agent_path().is_some_and(|p| p.is_file())
+}
+
+#[cfg(target_os = "macos")]
+pub fn set_autostart(enable: bool) -> Result<(), String> {
+    let path = launch_agent_path().ok_or_else(|| "HOME is not set".to_string())?;
+    if !enable {
+        if path.exists() {
+            fs::remove_file(&path).map_err(|e| format!("Failed to remove LaunchAgent: {e}"))?;
+        }
+        return Ok(());
+    }
+    let exe =
+        std::env::current_exe().map_err(|e| format!("Cannot resolve phrasebar path: {e}"))?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("Cannot create LaunchAgents dir: {e}"))?;
+    }
+    let plist = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>dev.phrasebar.app</string>
+  <key>ProgramArguments</key><array>
+    <string>{}</string>
+    <string>--background</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+</dict></plist>
+"#,
+        exe.display()
+    );
+    fs::write(&path, plist).map_err(|e| format!("Failed to write LaunchAgent: {e}"))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn xdg_autostart_path() -> Option<PathBuf> {
+    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
+        && !xdg.trim().is_empty()
+    {
+        return Some(
+            PathBuf::from(xdg)
+                .join("autostart")
+                .join("phrasebar.desktop"),
+        );
+    }
+    std::env::var("HOME").ok().map(|h| {
+        PathBuf::from(h)
+            .join(".config")
+            .join("autostart")
+            .join("phrasebar.desktop")
+    })
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn is_autostart_enabled() -> bool {
+    xdg_autostart_path().is_some_and(|p| p.is_file())
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn set_autostart(enable: bool) -> Result<(), String> {
+    let path = xdg_autostart_path().ok_or_else(|| "HOME is not set".to_string())?;
+    if !enable {
+        if path.exists() {
+            fs::remove_file(&path)
+                .map_err(|e| format!("Failed to remove autostart entry: {e}"))?;
+        }
+        return Ok(());
+    }
+    let exe =
+        std::env::current_exe().map_err(|e| format!("Cannot resolve phrasebar path: {e}"))?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("Cannot create autostart dir: {e}"))?;
+    }
+    let desktop = format!(
+        "[Desktop Entry]\nType=Application\nName=Phrasebar\nExec=\"{}\" --background\nIcon=phrasebar\nTerminal=false\n",
+        exe.display()
+    );
+    fs::write(&path, desktop).map_err(|e| format!("Failed to write autostart entry: {e}"))
+}
+
+/// Register Start-at-Sign-In by default (`--background`) whenever `cfg.start_at_login` is true.
 pub fn sync_autostart_on_boot(cfg: &AppConfig) -> bool {
     if is_portable_mode() {
         return is_autostart_enabled();
@@ -578,18 +721,25 @@ pub fn sync_autostart_on_boot(cfg: &AppConfig) -> bool {
     is_autostart_enabled()
 }
 
-#[cfg(windows)]
 pub fn open_folder(path: &Path) {
-    use std::os::windows::process::CommandExt;
     let _ = fs::create_dir_all(path);
-    let _ = std::process::Command::new("explorer.exe")
-        .arg(path)
-        .creation_flags(0x0800_0000)
-        .spawn();
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("explorer.exe")
+            .arg(path)
+            .creation_flags(0x0800_0000)
+            .spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(path).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+    }
 }
-
-#[cfg(not(windows))]
-pub fn open_folder(_path: &Path) {}
 
 #[cfg(test)]
 mod tests {

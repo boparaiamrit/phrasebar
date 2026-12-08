@@ -3,8 +3,8 @@
 //! and open GGUF weights, binds strictly to `127.0.0.1` loopback, and stops cleanly on exit.
 
 use crate::config::{
-    RewriteModel, is_model_downloaded, is_portable_mode, llama_runtime_dir, llm_model_dest_path,
-    llm_models_dir, resolve_existing_model_path,
+    RewriteModel, is_model_downloaded, llama_runtime_dir, llm_model_dest_path, llm_models_dir,
+    resolve_existing_model_path, sibling_voicebar_dir,
 };
 use reqwest::blocking::Client;
 use std::fs::{self, File};
@@ -112,15 +112,9 @@ pub fn find_llama_server() -> Option<PathBuf> {
     if let Some(found) = find_file_recursive(&llama_runtime_dir(), exe, 4) {
         return Some(found);
     }
-    // Reuse sibling Voicebar's managed llama-server if already installed on this PC
-    if !is_portable_mode()
-        && let Ok(local) = std::env::var("LOCALAPPDATA")
-        && !local.trim().is_empty()
-    {
-        let vb_rt = PathBuf::from(local)
-            .join("voicebar")
-            .join("runtime")
-            .join("llama-cpp");
+    // Reuse sibling Voicebar's managed llama-server if already installed on this machine
+    if let Some(vb) = sibling_voicebar_dir() {
+        let vb_rt = vb.join("runtime").join("llama-cpp");
         if let Some(found) = find_file_recursive(&vb_rt, exe, 5) {
             return Some(found);
         }
@@ -298,8 +292,19 @@ pub fn ensure_runtime_and_model(
         });
         extract_archive(&archive_path, &target_dir)?;
         let _ = fs::remove_file(&archive_path);
+
+        #[cfg(unix)]
+        if let Some(bin) = find_llama_server() {
+            use std::os::unix::fs::PermissionsExt;
+            if let Ok(meta) = fs::metadata(&bin) {
+                let mut perm = meta.permissions();
+                perm.set_mode(0o755);
+                let _ = fs::set_permissions(&bin, perm);
+            }
+        }
+
         if find_llama_server().is_none() {
-            return Err("llama.cpp archive extracted, but llama-server.exe was not found.");
+            return Err("llama.cpp archive extracted, but llama-server executable was not found.");
         }
     }
 

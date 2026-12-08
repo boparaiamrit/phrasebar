@@ -5,7 +5,7 @@
 <p align="center">
   <a href="https://github.com/boparaiamrit/phrasebar/releases/latest"><img src="https://img.shields.io/github/v/release/boparaiamrit/phrasebar?color=7c5cff&label=release" alt="Latest release"></a>
   <a href="https://github.com/boparaiamrit/phrasebar/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/boparaiamrit/phrasebar/ci.yml?branch=main&label=CI" alt="CI"></a>
-  <img src="https://img.shields.io/badge/Windows%2010%20%C2%B7%2011-native-1f1d2e" alt="Windows 10 and 11 native">
+  <img src="https://img.shields.io/badge/Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-native-1f1d2e" alt="Windows, macOS and Linux native">
   <img src="https://img.shields.io/badge/built%20with-Rust-1f1d2e?logo=rust" alt="Built with Rust">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-7c5cff" alt="MIT license"></a>
 </p>
@@ -22,7 +22,7 @@
 
 ---
 
-**phrasebar** is a single native Rust + GPUI Windows desktop binary that polishes rough sentences and paragraphs **right where you type**. Finish your draft in Slack, WhatsApp, Microsoft Teams, Discord, Chrome, Edge, VS Code, Cursor, Notion, Gmail, or Notepad with **`;;`** (or highlight any text and press **`Ctrl + ;`**) — Phrasebar erases `;;`, **smart-selects your whole chat field or current paragraph cleanly via Windows UI Automation**, floats a **focus-free animated constellation orb** right above your input box, and replaces the text in-place using a **100% local open-weight GGUF model** on your GPU.
+**phrasebar** is a single native Rust + GPUI desktop binary for **Windows, macOS, and Linux** that polishes rough sentences and paragraphs **right where you type**. Finish your draft in Slack, WhatsApp, Microsoft Teams, Discord, Chrome, Safari, Firefox, Edge, VS Code, Cursor, Notion, Gmail, or Notepad with **`;;`** (or highlight any text and press **`Ctrl + ;`** / **`⌘ + ;`**) — Phrasebar erases `;;`, **smart-selects your whole chat field or current paragraph cleanly**, floats a **focus-free animated constellation orb** right above your input box, and replaces the text in-place using a **100% local open-weight GGUF model** on your GPU.
 
 No cloud API keys, no monthly subscriptions, no Ollama background daemon, no Electron, and **zero keylogging** — Phrasebar never buffers, logs, or inspects normal typing.
 
@@ -53,13 +53,25 @@ No cloud API keys, no monthly subscriptions, no Ollama background daemon, no Ele
 
 ## Install
 
-Download from the [latest release](https://github.com/boparaiamrit/phrasebar/releases/latest):
+Download the verified package for your operating system from the [latest release](https://github.com/boparaiamrit/phrasebar/releases/latest):
 
 | System | Installer *(starts at login by default)* | Or portable archive |
 | --- | --- | --- |
 | Windows 10 & 11 (x64) | `phrasebar-<version>-windows-x64-setup.exe` | `phrasebar-<version>-windows-x64.zip` |
+| macOS (Apple Silicon `arm64`) | `phrasebar-<version>-macos-arm64.dmg` | — |
+| Ubuntu 24.04+, Debian 13+ (x64) | `phrasebar-<version>-linux-x64.deb` | `phrasebar-<version>-linux-x64.tar.gz` |
+| Fedora 40+, RHEL 10+ (x64) | `phrasebar-<version>-linux-x64.rpm` | `phrasebar-<version>-linux-x64.tar.gz` |
 
-Run `phrasebar-<version>-windows-x64-setup.exe` — no administrator rights are required. Phrasebar installs to `%LOCALAPPDATA%\phrasebar\bin`, adds a Start Menu shortcut, and registers **Start at Windows Sign-In** (`--background`) automatically.
+Each release is built, unit-tested, and installer/package smoke-tested natively on Windows, macOS, and Linux by GitHub Actions before it is published.
+
+- **Windows:** Run `phrasebar-<version>-windows-x64-setup.exe` (no administrator rights needed). Installs to `%LOCALAPPDATA%\phrasebar\bin`, adds a Start Menu shortcut, and registers **Start at Windows Sign-In** (`--background`) automatically.
+- **macOS:** Open the `.dmg`, drag **Phrasebar** to `Applications`, right-click → **Open** on first launch, and grant **Accessibility** permission in *System Settings → Privacy & Security → Accessibility* (enables global `;;` and `⌘;` / `⌘V` replacement; local GGUF inference runs natively on **Apple Metal GPU**).
+- **Linux:**
+  ```bash
+  sudo apt install ./phrasebar-<version>-linux-x64.deb   # Ubuntu, Debian
+  sudo dnf install ./phrasebar-<version>-linux-x64.rpm   # Fedora, RHEL
+  ```
+  *(For auto-selection & paste on Linux, install `xdotool` on X11 or `wtype` on Wayland; local GGUF inference runs on **Vulkan GPU** with automatic CPU fallback.)*
 
 ## Quick start
 

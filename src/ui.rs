@@ -11,15 +11,21 @@ pub const MONO: &str = "JetBrains Mono";
 pub fn sans() -> &'static str {
     static F: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
     F.get_or_init(|| {
-        let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
-        if std::path::Path::new(&windir)
-            .join("Fonts")
-            .join("SegUIVar.ttf")
-            .exists()
-        {
-            "Segoe UI Variable Text"
+        if cfg!(windows) {
+            let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
+            if std::path::Path::new(&windir)
+                .join("Fonts")
+                .join("SegUIVar.ttf")
+                .exists()
+            {
+                "Segoe UI Variable Text"
+            } else {
+                "Segoe UI"
+            }
+        } else if cfg!(target_os = "macos") {
+            ".SystemUIFont"
         } else {
-            "Segoe UI"
+            "Inter"
         }
     })
 }

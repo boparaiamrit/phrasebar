@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Phrasebar
+GenericName=Local GPU Sentence Rephraser
+Comment=Type ;; anywhere to highlight and rephrase sentences locally on your GPU
+Exec=phrasebar
+Icon=phrasebar
+Terminal=false
+Type=Application
+Categories=Utility;Office;TextTools;
+Keywords=rephrase;grammar;rewrite;llm;gpu;local;qwen;sarvam;

@@ -1,8 +1,8 @@
 [package]
 name = "phrasebar"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
-description = "Type ;; (or press Ctrl+; on any selection) in any Windows chat or editor to highlight and rephrase locally on GPU — zero keylogging, Smart Field/Paragraph UIA selection, zero Ollama."
+description = "Type ;; (or press Ctrl+; / Cmd+;) in any chat or editor on Windows, macOS, and Linux to highlight and rephrase locally on your GPU — zero keylogging, zero cloud, zero Ollama."
 license = "MIT"
 authors = ["Amritpal Singh <boparaiamrit@gmail.com>"]
 repository = "https://github.com/boparaiamrit/phrasebar"
@@ -13,7 +13,8 @@ path = "src/main.rs"
 
 [dependencies]
 gpui-kit = "0.10.0"
-tray-icon = "0.26.1"
+# ksni: Linux tray speaks StatusNotifierItem directly over D-Bus without requiring a GTK event loop.
+tray-icon = { version = "0.26.1", default-features = false, features = ["ksni"] }
 reqwest = { version = "0.13", features = ["blocking"] }
 arboard = "3.7"
 serde = { version = "1", features = ["derive"] }
@@ -35,6 +36,9 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+global-hotkey = "0.7"
+
 [build-dependencies]
 winresource = "0.1.34"
 
@@ -44,3 +48,34 @@ lto = "thin"
 codegen-units = 4
 strip = true
 panic = "abort"
+
+# Linux packages, built after `cargo build --release`:
+#   cargo deb --no-build      (Debian, Ubuntu)
+#   cargo generate-rpm        (Fedora, RHEL)
+[package.metadata.deb]
+maintainer = "Amritpal Singh <boparaiamrit@gmail.com>"
+copyright = "2026, Amritpal Singh"
+license-file = ["LICENSE", "0"]
+extended-description = """\
+Type ;; at the end of any sentence or paragraph (or press Ctrl+; on any highlight) to \
+select and rephrase it in-place using local open-weight GGUF models on your GPU via \
+Phrasebar's built-in llama.cpp engine. Zero keylogging, zero cloud API keys, zero Ollama."""
+section = "utils"
+priority = "optional"
+depends = "$auto"
+assets = [
+    ["target/release/phrasebar", "usr/bin/", "755"],
+    ["packaging/linux/phrasebar.desktop", "usr/share/applications/", "644"],
+    ["assets/phrasebar.png", "usr/share/icons/hicolor/512x512/apps/phrasebar.png", "644"],
+    ["README.md", "usr/share/doc/phrasebar/README.md", "644"],
+]
+
+[package.metadata.generate-rpm]
+summary = "Type ;; anywhere to rephrase sentences locally on your GPU"
+assets = [
+    { source = "target/release/phrasebar", dest = "/usr/bin/phrasebar", mode = "755" },
+    { source = "packaging/linux/phrasebar.desktop", dest = "/usr/share/applications/phrasebar.desktop", mode = "644" },
+    { source = "assets/phrasebar.png", dest = "/usr/share/icons/hicolor/512x512/apps/phrasebar.png", mode = "644" },
+    { source = "README.md", dest = "/usr/share/doc/phrasebar/README.md", mode = "644", doc = true },
+    { source = "LICENSE", dest = "/usr/share/licenses/phrasebar/LICENSE", mode = "644", doc = true },
+]

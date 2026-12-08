@@ -147,7 +147,7 @@ def build_cover(studio_shot: Image.Image) -> Image.Image:
 
     headline = "Type ;; or Ctrl+; to rephrase locally on GPU"
     sub1 = "Smart UIA selects Whole Field in chats & Current Paragraph in long docs."
-    sub2 = "Zero keylogging (0-byte buffer) · Animated caret orb · 100% Rust + GPUI."
+    sub2 = "Windows · macOS · Linux · Zero keylogging · 100% Rust + GPUI."
 
     draw.text((left_x + 156, 188), "phrasebar", font=f_brand, fill=(248, 250, 252, 255))
     draw.text((left_x + 2, 372), headline, font=f_h1, fill=(248, 250, 252, 255))

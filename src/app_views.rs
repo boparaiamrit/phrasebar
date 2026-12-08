@@ -1119,7 +1119,13 @@ fn render_system_page(p: &Pal, cx: &App) -> AnyElement {
                 vec![
                     field(
                         p,
-                        "Start Automatically with Windows",
+                        if cfg!(target_os = "macos") {
+                            "Start Automatically at macOS Login"
+                        } else if cfg!(target_os = "linux") {
+                            "Start Automatically at Desktop Sign-In"
+                        } else {
+                            "Start Automatically with Windows"
+                        },
                         Some("Enabled by default — launches Phrasebar silently in the system tray at login"),
                         switch("sw-autostart", p, autostart).on_click(|_, _, cx| {
                             toggle_autostart(cx);
@@ -1129,7 +1135,7 @@ fn render_system_page(p: &Pal, cx: &App) -> AnyElement {
                     field(
                         p,
                         "Pre-Warm Open Model at Startup",
-                        Some("Loads your selected GGUF model into Vulkan GPU memory in the background so the first ;; is instant"),
+                        Some("Loads your selected GGUF model into GPU memory in the background so the first ;; is instant"),
                         switch("sw-autowarm", p, auto_warm).on_click(move |_, _, cx| {
                             let next = !auto_warm;
                             update_cfg(cx, move |c| c.auto_warm_on_start = next);
@@ -1138,8 +1144,16 @@ fn render_system_page(p: &Pal, cx: &App) -> AnyElement {
                     .into_any_element(),
                     field(
                         p,
-                        "Vulkan GPU Hardware Acceleration",
-                        Some("Offloads GGUF layers to NVIDIA, AMD, or Intel GPU with automatic CPU fallback"),
+                        if cfg!(target_os = "macos") {
+                            "Apple Metal GPU Hardware Acceleration"
+                        } else {
+                            "Vulkan GPU Hardware Acceleration"
+                        },
+                        Some(if cfg!(target_os = "macos") {
+                            "Offloads GGUF layers to Apple Silicon unified Metal GPU with automatic CPU fallback"
+                        } else {
+                            "Offloads GGUF layers to NVIDIA, AMD, or Intel GPU with automatic CPU fallback"
+                        }),
                         switch("sw-gpu", p, use_gpu).on_click(move |_, _, cx| {
                             let next = !use_gpu;
                             update_cfg(cx, move |c| c.use_gpu = next);
@@ -1163,7 +1177,11 @@ fn render_system_page(p: &Pal, cx: &App) -> AnyElement {
                         p,
                         "Local Models & Settings Folder",
                         Some(if config::is_portable_mode() {
-                            "Portable mode active (phrasebar-data beside phrasebar.exe)"
+                            "Portable mode active (phrasebar-data beside binary)"
+                        } else if cfg!(target_os = "macos") {
+                            "Stored locally under ~/Library/Application Support/phrasebar"
+                        } else if cfg!(target_os = "linux") {
+                            "Stored locally under ~/.local/share/phrasebar"
                         } else {
                             "Stored locally under %LOCALAPPDATA%\\phrasebar"
                         }),

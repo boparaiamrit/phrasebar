@@ -216,6 +216,7 @@ pub fn decide_native_selection(
     }
 }
 
+#[cfg(windows)]
 #[derive(Clone, Debug, Default)]
 pub struct UiaFieldInfo {
     pub is_password: bool,
@@ -281,11 +282,6 @@ pub fn inspect_focused_field_uia() -> UiaFieldInfo {
             bounds,
         }
     }
-}
-
-#[cfg(not(windows))]
-pub fn inspect_focused_field_uia() -> UiaFieldInfo {
-    UiaFieldInfo::default()
 }
 
 #[cfg(windows)]
@@ -426,9 +422,441 @@ pub fn start_semicolon_hook(tx: Sender<TriggerSignal>) -> Result<(), String> {
         .unwrap_or_else(|_| Err(";; listener thread exited unexpectedly".into()))
 }
 
-#[cfg(not(windows))]
-pub fn start_semicolon_hook(_tx: Sender<TriggerSignal>) -> Result<(), String> {
-    Ok(())
+#[cfg(target_os = "macos")]
+mod macos_cg {
+    use super::*;
+    use std::cell::RefCell;
+    use std::ffi::c_void;
+    use std::ptr::{null, null_mut};
+
+    type CFMachPortRef = *mut c_void;
+    type CFRunLoopSourceRef = *mut c_void;
+    type CFRunLoopRef = *mut c_void;
+    type CFStringRef = *const c_void;
+    type CGEventTapProxy = *mut c_void;
+    type CGEventRef = *mut c_void;
+    type CGEventSourceRef = *mut c_void;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct CGPoint {
+        pub x: f64,
+        pub y: f64,
+    }
+
+    const K_CG_SESSION_EVENT_TAP: u32 = 1;
+    const K_CG_HEAD_INSERT_EVENT_TAP: u32 = 0;
+    const K_CG_EVENT_TAP_OPTION_DEFAULT: u32 = 0;
+    const K_CG_EVENT_KEY_DOWN: u32 = 10;
+    const K_CG_EVENT_KEY_UP: u32 = 11;
+    const K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT: u32 = 0xFFFF_FFFE;
+    const K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT: u32 = 0xFFFF_FFFF;
+
+    const K_CG_KEYBOARD_EVENT_AUTOREPEAT: u32 = 8;
+    const K_CG_KEYBOARD_EVENT_KEYCODE: u32 = 9;
+    const K_CG_EVENT_SOURCE_USER_DATA: u32 = 42;
+
+    pub const FLAG_SHIFT: u64 = 0x0002_0000;
+    pub const FLAG_CONTROL: u64 = 0x0004_0000;
+    pub const FLAG_ALTERNATE: u64 = 0x0008_0000;
+    pub const FLAG_COMMAND: u64 = 0x0010_0000;
+
+    pub const KVK_ANSI_A: u16 = 0x00;
+    pub const KVK_ANSI_C: u16 = 0x08;
+    pub const KVK_ANSI_V: u16 = 0x09;
+    pub const KVK_ANSI_SEMICOLON: u16 = 0x29;
+    pub const KVK_DELETE: u16 = 0x33;
+    pub const KVK_ESCAPE: u16 = 0x35;
+    pub const KVK_RIGHT_ARROW: u16 = 0x7C;
+    pub const KVK_UP_ARROW: u16 = 0x7E;
+
+    #[link(name = "ApplicationServices", kind = "framework")]
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        static kCFRunLoopCommonModes: CFStringRef;
+
+        fn CGEventTapCreate(
+            tap: u32,
+            place: u32,
+            options: u32,
+            events_of_interest: u64,
+            callback: unsafe extern "C" fn(
+                CGEventTapProxy,
+                u32,
+                CGEventRef,
+                *mut c_void,
+            ) -> CGEventRef,
+            user_info: *mut c_void,
+        ) -> CFMachPortRef;
+        fn CGEventTapEnable(tap: CFMachPortRef, enable: bool);
+        fn CFMachPortCreateRunLoopSource(
+            allocator: *const c_void,
+            port: CFMachPortRef,
+            order: isize,
+        ) -> CFRunLoopSourceRef;
+        fn CFRunLoopGetCurrent() -> CFRunLoopRef;
+        fn CFRunLoopAddSource(rl: CFRunLoopRef, source: CFRunLoopSourceRef, mode: CFStringRef);
+        fn CFRunLoopRun();
+        fn CFRelease(cf: *const c_void);
+
+        fn CGEventGetIntegerValueField(event: CGEventRef, field: u32) -> i64;
+        fn CGEventSetIntegerValueField(event: CGEventRef, field: u32, value: i64);
+        fn CGEventGetFlags(event: CGEventRef) -> u64;
+        fn CGEventSetFlags(event: CGEventRef, flags: u64);
+        fn CGEventCreate(source: CGEventSourceRef) -> CGEventRef;
+        fn CGEventGetLocation(event: CGEventRef) -> CGPoint;
+        fn CGEventCreateKeyboardEvent(
+            source: CGEventSourceRef,
+            virtual_key: u16,
+            key_down: bool,
+        ) -> CGEventRef;
+        fn CGEventPost(tap: u32, event: CGEventRef);
+    }
+
+    thread_local! {
+        static MAC_DETECTOR: RefCell<SemicolonDetector> = RefCell::new(SemicolonDetector::default());
+        static MAC_BOOT: Instant = Instant::now();
+        static MAC_TAP: RefCell<CFMachPortRef> = const { RefCell::new(null_mut()) };
+        static MAC_TX: RefCell<Option<Sender<TriggerSignal>>> = const { RefCell::new(None) };
+    }
+
+    pub fn mouse_anchor() -> (i32, i32) {
+        unsafe {
+            let ev = CGEventCreate(null_mut());
+            if ev.is_null() {
+                return (640, 320);
+            }
+            let pt = CGEventGetLocation(ev);
+            CFRelease(ev);
+            (pt.x.round() as i32, (pt.y.round() as i32 - 64).max(28))
+        }
+    }
+
+    pub fn post_key_chord(keycode: u16, flags: u64) {
+        unsafe {
+            for down in [true, false] {
+                let ev = CGEventCreateKeyboardEvent(null_mut(), keycode, down);
+                if !ev.is_null() {
+                    CGEventSetFlags(ev, flags);
+                    CGEventSetIntegerValueField(
+                        ev,
+                        K_CG_EVENT_SOURCE_USER_DATA,
+                        PHRASEBAR_TAG as i64,
+                    );
+                    CGEventPost(K_CG_SESSION_EVENT_TAP, ev);
+                    CFRelease(ev);
+                }
+            }
+        }
+    }
+
+    unsafe extern "C" fn tap_callback(
+        _proxy: CGEventTapProxy,
+        event_type: u32,
+        event: CGEventRef,
+        _user_info: *mut c_void,
+    ) -> CGEventRef {
+        unsafe {
+            if event_type == K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT
+                || event_type == K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT
+            {
+                MAC_TAP.with(|t| {
+                    let ptr = *t.borrow();
+                    if !ptr.is_null() {
+                        CGEventTapEnable(ptr, true);
+                    }
+                });
+                return event;
+            }
+            if !HOOK_ENABLED.load(Ordering::Relaxed) || event.is_null() {
+                return event;
+            }
+            let is_down = event_type == K_CG_EVENT_KEY_DOWN;
+            let is_up = event_type == K_CG_EVENT_KEY_UP;
+            if !is_down && !is_up {
+                return event;
+            }
+
+            let injected =
+                CGEventGetIntegerValueField(event, K_CG_EVENT_SOURCE_USER_DATA) == PHRASEBAR_TAG as i64;
+            if !injected
+                && is_down
+                && CGEventGetIntegerValueField(event, K_CG_KEYBOARD_EVENT_AUTOREPEAT) != 0
+            {
+                return event;
+            }
+
+            let mac_kc = CGEventGetIntegerValueField(event, K_CG_KEYBOARD_EVENT_KEYCODE) as u16;
+            let flags = CGEventGetFlags(event);
+            let shift = (flags & FLAG_SHIFT) != 0;
+            // Support BOTH Cmd+; and Ctrl+; on macOS for manual highlight rephrasing!
+            let cmd_or_ctrl = (flags & (FLAG_COMMAND | FLAG_CONTROL)) != 0;
+            let opt = (flags & FLAG_ALTERNATE) != 0;
+
+            let mapped_vk = match mac_kc {
+                KVK_ANSI_SEMICOLON => VK_SEMICOLON_US,
+                KVK_ESCAPE => 0x1B,
+                0x36..=0x3F => 0x10,
+                _ => 0x41,
+            };
+
+            let now_ms = MAC_BOOT.with(|t0| t0.elapsed().as_millis() as u64);
+            let window_ms = HOOK_WINDOW_MS.load(Ordering::Relaxed);
+            let busy = REPHRASE_BUSY.load(Ordering::Acquire);
+
+            let decision = MAC_DETECTOR.with(|det| {
+                let mut d = det.borrow_mut();
+                let res = d.feed_key(
+                    mapped_vk,
+                    is_down,
+                    shift,
+                    cmd_or_ctrl,
+                    opt,
+                    injected,
+                    busy,
+                    now_ms,
+                    window_ms,
+                );
+                LIVE_STREAK.store(d.count, Ordering::Relaxed);
+                res
+            });
+
+            match decision {
+                HookDecision::PassThrough => event,
+                HookDecision::SwallowKeyUp => null_mut(),
+                HookDecision::CancelActiveRephrase => {
+                    CANCEL_REQUESTED.store(true, Ordering::Release);
+                    event
+                }
+                HookDecision::TriggerDoubleSemicolon | HookDecision::TriggerManualHighlight => {
+                    let kind = if decision == HookDecision::TriggerManualHighlight {
+                        TriggerKind::ManualSelectionHotkey
+                    } else {
+                        TriggerKind::DoubleSemicolon
+                    };
+                    let (ax, ay) = mouse_anchor();
+                    MAC_TX.with(|slot| {
+                        if let Some(tx) = slot.borrow().as_ref() {
+                            let _ = tx.send(TriggerSignal {
+                                fg_hwnd: 1,
+                                kind,
+                                anchor_x: ax,
+                                anchor_y: ay,
+                            });
+                        }
+                    });
+                    null_mut()
+                }
+            }
+        }
+    }
+
+    pub fn spawn_tap(tx: Sender<TriggerSignal>) -> Result<(), String> {
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), String>>();
+        thread::Builder::new()
+            .name("phrasebar-macos-tap".into())
+            .spawn(move || unsafe {
+                MAC_TX.with(|s| *s.borrow_mut() = Some(tx));
+                let mask = (1u64 << K_CG_EVENT_KEY_DOWN) | (1u64 << K_CG_EVENT_KEY_UP);
+                let tap = CGEventTapCreate(
+                    K_CG_SESSION_EVENT_TAP,
+                    K_CG_HEAD_INSERT_EVENT_TAP,
+                    K_CG_EVENT_TAP_OPTION_DEFAULT,
+                    mask,
+                    tap_callback,
+                    null_mut(),
+                );
+                if tap.is_null() {
+                    let _ = ready_tx.send(Err(
+                        "Grant Accessibility permission to Phrasebar in System Settings -> Privacy & Security -> Accessibility to enable ;; and Cmd+;".into(),
+                    ));
+                    return;
+                }
+                MAC_TAP.with(|t| *t.borrow_mut() = tap);
+                let src = CFMachPortCreateRunLoopSource(null(), tap, 0);
+                let rl = CFRunLoopGetCurrent();
+                CFRunLoopAddSource(rl, src, kCFRunLoopCommonModes);
+                CGEventTapEnable(tap, true);
+                let _ = ready_tx.send(Ok(()));
+                CFRunLoopRun();
+            })
+            .map_err(|e| format!("Failed to start macOS ;; tap thread: {e}"))?;
+
+        ready_rx
+            .recv()
+            .unwrap_or_else(|_| Err("macOS ;; tap thread exited unexpectedly".into()))
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn start_semicolon_hook(tx: Sender<TriggerSignal>) -> Result<(), String> {
+    macos_cg::spawn_tap(tx)
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+mod linux_x11 {
+    use super::*;
+    use std::ffi::c_void;
+    use std::ptr::null;
+
+    #[link(name = "X11")]
+    unsafe extern "C" {
+        fn XOpenDisplay(display_name: *const i8) -> *mut c_void;
+        fn XCloseDisplay(display: *mut c_void) -> i32;
+        fn XKeysymToKeycode(display: *mut c_void, keysym: u64) -> u8;
+        fn XQueryKeymap(display: *mut c_void, keys_return: *mut u8) -> i32;
+    }
+
+    fn bit_on(map: &[u8; 32], kc: u8) -> bool {
+        if kc == 0 {
+            return false;
+        }
+        let idx = (kc / 8) as usize;
+        idx < 32 && (map[idx] & (1u8 << (kc % 8))) != 0
+    }
+
+    pub fn spawn_linux_listeners(tx: Sender<TriggerSignal>) -> Result<(), String> {
+        // 1. Register global `Ctrl + ;` hotkey via `global-hotkey`
+        {
+            use global_hotkey::hotkey::{Code, HotKey, Modifiers};
+            use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
+            if let Ok(manager) = GlobalHotKeyManager::new() {
+                let hk = HotKey::new(Some(Modifiers::CONTROL), Code::Semicolon);
+                let hk_id = hk.id();
+                if manager.register(hk).is_ok() {
+                    let tx_hk = tx.clone();
+                    GlobalHotKeyEvent::set_event_handler(Some(move |ev: GlobalHotKeyEvent| {
+                        if ev.id == hk_id
+                            && ev.state == HotKeyState::Pressed
+                            && HOOK_ENABLED.load(Ordering::Relaxed)
+                            && !REPHRASE_BUSY.load(Ordering::Acquire)
+                        {
+                            let _ = tx_hk.send(TriggerSignal {
+                                fg_hwnd: 1,
+                                kind: TriggerKind::ManualSelectionHotkey,
+                                anchor_x: 640,
+                                anchor_y: 120,
+                            });
+                        }
+                    }));
+                    Box::leak(Box::new(manager));
+                }
+            }
+        }
+
+        // 2. Zero-keylogging X11 `;;` semicolon-bit watcher (stores 0 characters!)
+        let _ = thread::Builder::new()
+            .name("phrasebar-x11-semicolon".into())
+            .spawn(move || unsafe {
+                let dpy = XOpenDisplay(null());
+                if dpy.is_null() {
+                    return;
+                }
+                let kc_semi = XKeysymToKeycode(dpy, 0x003b);
+                let kc_esc = XKeysymToKeycode(dpy, 0xff1b);
+                let kc_sh_l = XKeysymToKeycode(dpy, 0xffe1);
+                let kc_sh_r = XKeysymToKeycode(dpy, 0xffe2);
+                let kc_ct_l = XKeysymToKeycode(dpy, 0xffe3);
+                let kc_ct_r = XKeysymToKeycode(dpy, 0xffe4);
+                let kc_al_l = XKeysymToKeycode(dpy, 0xffe9);
+                let kc_al_r = XKeysymToKeycode(dpy, 0xffea);
+
+                if kc_semi == 0 {
+                    XCloseDisplay(dpy);
+                    return;
+                }
+
+                let mut prev = [0u8; 32];
+                let mut cur = [0u8; 32];
+                let mut det = SemicolonDetector::default();
+                let t0 = Instant::now();
+                let _ = XQueryKeymap(dpy, prev.as_mut_ptr());
+
+                loop {
+                    thread::sleep(Duration::from_millis(10));
+                    if !HOOK_ENABLED.load(Ordering::Relaxed) {
+                        continue;
+                    }
+                    let _ = XQueryKeymap(dpy, cur.as_mut_ptr());
+                    if cur == prev {
+                        continue;
+                    }
+
+                    let shift = bit_on(&cur, kc_sh_l) || bit_on(&cur, kc_sh_r);
+                    let ctrl = bit_on(&cur, kc_ct_l) || bit_on(&cur, kc_ct_r);
+                    let alt = bit_on(&cur, kc_al_l) || bit_on(&cur, kc_al_r);
+                    let semi_pressed = bit_on(&cur, kc_semi) && !bit_on(&prev, kc_semi);
+                    let esc_pressed = bit_on(&cur, kc_esc) && !bit_on(&prev, kc_esc);
+
+                    let mut other_pressed = false;
+                    for byte_i in 0..32 {
+                        let newly = cur[byte_i] & !prev[byte_i];
+                        if newly == 0 {
+                            continue;
+                        }
+                        for bit_i in 0..8u8 {
+                            if (newly & (1u8 << bit_i)) != 0 {
+                                let kc = (byte_i as u8) * 8 + bit_i;
+                                if kc != kc_semi
+                                    && kc != kc_sh_l
+                                    && kc != kc_sh_r
+                                    && kc != kc_ct_l
+                                    && kc != kc_ct_r
+                                    && kc != kc_al_l
+                                    && kc != kc_al_r
+                                {
+                                    other_pressed = true;
+                                }
+                            }
+                        }
+                    }
+                    prev = cur;
+
+                    let now_ms = t0.elapsed().as_millis() as u64;
+                    let win_ms = HOOK_WINDOW_MS.load(Ordering::Relaxed);
+                    let busy = REPHRASE_BUSY.load(Ordering::Acquire);
+
+                    if esc_pressed && busy {
+                        CANCEL_REQUESTED.store(true, Ordering::Release);
+                        continue;
+                    }
+                    if other_pressed {
+                        det.reset();
+                        LIVE_STREAK.store(0, Ordering::Relaxed);
+                        continue;
+                    }
+                    if semi_pressed {
+                        let res = det.feed_key(
+                            VK_SEMICOLON_US,
+                            true,
+                            shift,
+                            ctrl,
+                            alt,
+                            false,
+                            busy,
+                            now_ms,
+                            win_ms,
+                        );
+                        LIVE_STREAK.store(det.count, Ordering::Relaxed);
+                        if res == HookDecision::TriggerDoubleSemicolon {
+                            let _ = tx.send(TriggerSignal {
+                                fg_hwnd: 1,
+                                kind: TriggerKind::DoubleSemicolon,
+                                anchor_x: 640,
+                                anchor_y: 120,
+                            });
+                        }
+                    }
+                }
+            });
+
+        Ok(())
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn start_semicolon_hook(tx: Sender<TriggerSignal>) -> Result<(), String> {
+    linux_x11::spawn_linux_listeners(tx)
 }
 
 #[cfg(windows)]
@@ -563,12 +991,20 @@ pub fn locate_caret_anchor(
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 pub fn locate_caret_anchor(
     _fg_hwnd: isize,
     _uia_bounds: Option<(i32, i32, i32, i32)>,
 ) -> (i32, i32) {
-    (640, 360)
+    macos_cg::mouse_anchor()
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn locate_caret_anchor(
+    _fg_hwnd: isize,
+    _uia_bounds: Option<(i32, i32, i32, i32)>,
+) -> (i32, i32) {
+    (640, 110)
 }
 
 #[cfg(windows)]
@@ -830,17 +1266,191 @@ pub fn capture_and_highlight_sentence(
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 pub fn capture_and_highlight_sentence(
     _fg_hwnd: isize,
-    _scope: SelectionScope,
-    _kind: TriggerKind,
+    scope: SelectionScope,
+    kind: TriggerKind,
     _skip_passwords: bool,
 ) -> Result<CapturedSelection, String> {
-    Err("Windows required".into())
+    let anchor = macos_cg::mouse_anchor();
+    let plan = match decide_native_selection(scope, kind, None) {
+        NativeSelectPlan::ManualHighlightOnly => NativeSelectPlan::ManualHighlightOnly,
+        // In SmartAuto on macOS, Cmd+Shift+Up selects from cursor to start of the focused input box cleanly
+        _ if scope == SelectionScope::SmartAuto => NativeSelectPlan::EntireFieldToCursor,
+        other => other,
+    };
+
+    let mut cb = arboard::Clipboard::new().map_err(|e| format!("Clipboard unavailable: {e}"))?;
+    let saved_clipboard_text = cb.get_text().ok();
+    let sentinel = "__PHRASEBAR_EMPTY_MAC__";
+    let _ = cb.set_text(sentinel);
+
+    let copy_mac = |cb: &mut arboard::Clipboard| -> Option<String> {
+        macos_cg::post_key_chord(macos_cg::KVK_ANSI_C, macos_cg::FLAG_COMMAND);
+        wait_for_copied_text(cb, sentinel, Duration::from_millis(190))
+    };
+
+    match plan {
+        NativeSelectPlan::ManualHighlightOnly => {
+            thread::sleep(Duration::from_millis(70));
+            let Some(sel) = copy_mac(&mut cb) else {
+                restore_clipboard(&mut cb, saved_clipboard_text.as_deref());
+                return Err("Highlight text first, then press Cmd+;".into());
+            };
+            let cleaned = sel.trim().to_string();
+            if cleaned.is_empty() {
+                restore_clipboard(&mut cb, saved_clipboard_text.as_deref());
+                return Err("Highlighted text is empty.".into());
+            }
+            Ok(CapturedSelection {
+                target_text: cleaned,
+                plan_used: plan,
+                anchor,
+                saved_clipboard_text,
+            })
+        }
+        NativeSelectPlan::EntireFieldToCursor | NativeSelectPlan::CurrentParagraphOnly => {
+            thread::sleep(Duration::from_millis(45));
+            macos_cg::post_key_chord(macos_cg::KVK_DELETE, 0);
+            thread::sleep(Duration::from_millis(55));
+
+            let primary_flags = if plan == NativeSelectPlan::CurrentParagraphOnly {
+                macos_cg::FLAG_ALTERNATE | macos_cg::FLAG_SHIFT
+            } else {
+                macos_cg::FLAG_COMMAND | macos_cg::FLAG_SHIFT
+            };
+            macos_cg::post_key_chord(macos_cg::KVK_UP_ARROW, primary_flags);
+            thread::sleep(Duration::from_millis(45));
+            let mut captured = copy_mac(&mut cb);
+
+            if captured.is_none() {
+                macos_cg::post_key_chord(macos_cg::KVK_ANSI_A, macos_cg::FLAG_COMMAND);
+                thread::sleep(Duration::from_millis(45));
+                captured = copy_mac(&mut cb);
+            }
+
+            let Some(raw) = captured else {
+                restore_clipboard(&mut cb, saved_clipboard_text.as_deref());
+                return Err("No text found before ;;.".into());
+            };
+            let cleaned = raw.trim_end_matches(';').trim().to_string();
+            if cleaned.is_empty() {
+                macos_cg::post_key_chord(macos_cg::KVK_RIGHT_ARROW, 0);
+                restore_clipboard(&mut cb, saved_clipboard_text.as_deref());
+                return Err("Nothing to rephrase before ;;.".into());
+            }
+            Ok(CapturedSelection {
+                target_text: cleaned,
+                plan_used: plan,
+                anchor,
+                saved_clipboard_text,
+            })
+        }
+    }
 }
 
-#[cfg(windows)]
+#[cfg(all(unix, not(target_os = "macos")))]
+fn linux_send_shortcut(xdotool_combo: &str, wtype_args: &[&str]) {
+    let wayland = std::env::var("WAYLAND_DISPLAY").is_ok_and(|v| !v.is_empty());
+    if wayland
+        && std::process::Command::new("wtype")
+            .args(wtype_args)
+            .status()
+            .is_ok_and(|s| s.success())
+    {
+        return;
+    }
+    let _ = std::process::Command::new("xdotool")
+        .args(["key", "--clearmodifiers", xdotool_combo])
+        .status();
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn capture_and_highlight_sentence(
+    _fg_hwnd: isize,
+    scope: SelectionScope,
+    kind: TriggerKind,
+    _skip_passwords: bool,
+) -> Result<CapturedSelection, String> {
+    let anchor = (640, 110);
+    let mut cb = arboard::Clipboard::new().map_err(|e| format!("Clipboard unavailable: {e}"))?;
+    let saved_clipboard_text = cb.get_text().ok();
+    let sentinel = "__PHRASEBAR_EMPTY_LINUX__";
+    let _ = cb.set_text(sentinel);
+
+    let copy_linux = |cb: &mut arboard::Clipboard| -> Option<String> {
+        linux_send_shortcut("ctrl+c", &["-M", "ctrl", "-k", "c", "-m", "ctrl"]);
+        wait_for_copied_text(cb, sentinel, Duration::from_millis(190))
+    };
+
+    if kind == TriggerKind::ManualSelectionHotkey {
+        thread::sleep(Duration::from_millis(80));
+        if let Some(sel) = copy_linux(&mut cb) {
+            let cleaned = sel.trim().to_string();
+            if !cleaned.is_empty() {
+                return Ok(CapturedSelection {
+                    target_text: cleaned,
+                    plan_used: NativeSelectPlan::ManualHighlightOnly,
+                    anchor,
+                    saved_clipboard_text,
+                });
+            }
+        }
+        // On Wayland/Linux, if nothing was manually highlighted on `Ctrl+;`, auto-select paragraph/field!
+    } else {
+        // X11 passive keymap saw two `;` presses: erase both `;` characters cleanly
+        thread::sleep(Duration::from_millis(45));
+        linux_send_shortcut("BackSpace", &["-k", "BackSpace"]);
+        thread::sleep(Duration::from_millis(25));
+        linux_send_shortcut("BackSpace", &["-k", "BackSpace"]);
+        thread::sleep(Duration::from_millis(45));
+    }
+
+    let plan = match decide_native_selection(scope, TriggerKind::DoubleSemicolon, None) {
+        NativeSelectPlan::EntireFieldToCursor => NativeSelectPlan::EntireFieldToCursor,
+        _ => NativeSelectPlan::CurrentParagraphOnly,
+    };
+
+    if plan == NativeSelectPlan::EntireFieldToCursor {
+        linux_send_shortcut(
+            "ctrl+shift+Home",
+            &["-M", "ctrl", "-M", "shift", "-k", "Home", "-m", "shift", "-m", "ctrl"],
+        );
+    } else {
+        linux_send_shortcut(
+            "ctrl+shift+Up",
+            &["-M", "ctrl", "-M", "shift", "-k", "Up", "-m", "shift", "-m", "ctrl"],
+        );
+    }
+    thread::sleep(Duration::from_millis(45));
+    let mut captured = copy_linux(&mut cb);
+
+    if captured.is_none() {
+        linux_send_shortcut("ctrl+a", &["-M", "ctrl", "-k", "a", "-m", "ctrl"]);
+        thread::sleep(Duration::from_millis(45));
+        captured = copy_linux(&mut cb);
+    }
+
+    let Some(raw) = captured else {
+        restore_clipboard(&mut cb, saved_clipboard_text.as_deref());
+        return Err("No text found (install xdotool on X11 or wtype on Wayland).".into());
+    };
+    let cleaned = raw.trim_end_matches(';').trim().to_string();
+    if cleaned.is_empty() {
+        linux_send_shortcut("Right", &["-k", "Right"]);
+        restore_clipboard(&mut cb, saved_clipboard_text.as_deref());
+        return Err("Nothing to rephrase.".into());
+    }
+
+    Ok(CapturedSelection {
+        target_text: cleaned,
+        plan_used: plan,
+        anchor,
+        saved_clipboard_text,
+    })
+}
+
 fn wait_for_copied_text(
     cb: &mut arboard::Clipboard,
     sentinel: &str,
@@ -908,12 +1518,35 @@ pub fn replace_highlighted_sentence(
     Ok(())
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 pub fn replace_highlighted_sentence(
     _fg_hwnd: isize,
-    _rephrased: &str,
-    _saved_clipboard: Option<&str>,
+    rephrased: &str,
+    saved_clipboard: Option<&str>,
 ) -> Result<(), String> {
+    let mut cb = arboard::Clipboard::new().map_err(|e| format!("Clipboard error: {e}"))?;
+    cb.set_text(rephrased)
+        .map_err(|e| format!("Failed writing rephrased text to clipboard: {e}"))?;
+    thread::sleep(Duration::from_millis(25));
+    macos_cg::post_key_chord(macos_cg::KVK_ANSI_V, macos_cg::FLAG_COMMAND);
+    thread::sleep(Duration::from_millis(180));
+    restore_clipboard(&mut cb, saved_clipboard);
+    Ok(())
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn replace_highlighted_sentence(
+    _fg_hwnd: isize,
+    rephrased: &str,
+    saved_clipboard: Option<&str>,
+) -> Result<(), String> {
+    let mut cb = arboard::Clipboard::new().map_err(|e| format!("Clipboard error: {e}"))?;
+    cb.set_text(rephrased)
+        .map_err(|e| format!("Failed writing rephrased text to clipboard: {e}"))?;
+    thread::sleep(Duration::from_millis(30));
+    linux_send_shortcut("ctrl+v", &["-M", "ctrl", "-k", "v", "-m", "ctrl"]);
+    thread::sleep(Duration::from_millis(180));
+    restore_clipboard(&mut cb, saved_clipboard);
     Ok(())
 }
 
@@ -933,8 +1566,21 @@ pub fn collapse_selection_keep_original(fg_hwnd: isize, saved_clipboard: Option<
     }
 }
 
-#[cfg(not(windows))]
-pub fn collapse_selection_keep_original(_fg_hwnd: isize, _saved_clipboard: Option<&str>) {}
+#[cfg(target_os = "macos")]
+pub fn collapse_selection_keep_original(_fg_hwnd: isize, saved_clipboard: Option<&str>) {
+    macos_cg::post_key_chord(macos_cg::KVK_RIGHT_ARROW, 0);
+    if let Ok(mut cb) = arboard::Clipboard::new() {
+        restore_clipboard(&mut cb, saved_clipboard);
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn collapse_selection_keep_original(_fg_hwnd: isize, saved_clipboard: Option<&str>) {
+    linux_send_shortcut("Right", &["-k", "Right"]);
+    if let Ok(mut cb) = arboard::Clipboard::new() {
+        restore_clipboard(&mut cb, saved_clipboard);
+    }
+}
 
 #[cfg(windows)]
 pub fn style_floating_popup_hwnds(target_pos: Option<(i32, i32)>) {
