@@ -406,6 +406,8 @@ fn spawn_llama_server(
         &gpu_layers.to_string(),
         "--reasoning",
         "off",
+        "--reasoning-budget",
+        "0",
         "--no-webui",
     ])
     .stdin(Stdio::null())
@@ -496,7 +498,7 @@ pub fn ensure_server_running(
         let _ = cpu_child.wait();
     }
 
-    Err("Built-in llama.cpp server could not load this model. Try Qwen 3 · 0.6B.")
+    Err("Built-in llama.cpp server could not load this model. Try Qwen 3.5 · 0.8B or Qwen 3.5 · 2B.")
 }
 
 pub fn shutdown_server() {

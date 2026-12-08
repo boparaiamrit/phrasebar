@@ -165,8 +165,8 @@ def build_cover(studio_shot: Image.Image) -> Image.Image:
 
     pill_rows = [
         ["Zero-Keylogging ;; & Ctrl+;", "Smart Field / Paragraph UIA"],
-        ["Qwen 3 · Qwen 2.5 · Sarvam 4B", "Built-in llama.cpp Vulkan GPU"],
-        ["Animated Caret Constellation", "Starts at Windows Sign-In"],
+        ["Gemma 4 E4B · Qwen 3.5 4B", "Built-in Metal & Vulkan GPU"],
+        ["Animated Caret Constellation", "Starts at System Sign-In"],
     ]
     py = 572
     for row in pill_rows:

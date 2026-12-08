@@ -46,13 +46,31 @@ fn language_instruction(code: &str) -> &'static str {
 
 pub fn clean_model_output(raw: &str, original: &str) -> Option<String> {
     let mut s = raw.trim();
-    // Strip any `<think>...</think>` block if emitted
-    while let Some(rest) = s.strip_prefix("<think>") {
-        if let Some((_, after)) = rest.split_once("</think>") {
+    // Strip any Qwen `<think>...</think>` or Gemma 4 `<|thought|>...` / `<thought>...</thought>` blocks
+    loop {
+        if let Some(rest) = s.strip_prefix("<think>")
+            && let Some((_, after)) = rest.split_once("</think>")
+        {
             s = after.trim();
-        } else {
-            break;
+            continue;
         }
+        if let Some(rest) = s.strip_prefix("<thought>")
+            && let Some((_, after)) = rest.split_once("</thought>")
+        {
+            s = after.trim();
+            continue;
+        }
+        if let Some(rest) = s.strip_prefix("<|thought|>") {
+            if let Some((_, after)) = rest.split_once("<|thought|>") {
+                s = after.trim();
+                continue;
+            }
+            if let Some((_, after)) = rest.split_once("\n\n") {
+                s = after.trim();
+                continue;
+            }
+        }
+        break;
     }
     // Strip accidental outer quotes if the original text was not quoted
     let orig_trimmed = original.trim();
@@ -212,6 +230,12 @@ mod tests {
         let out = clean_model_output(raw, "can u check build logs").expect("cleaned");
         assert_eq!(out, "Could you check the build logs?");
 
+        let gemma_raw = "<|thought|>\nthinking\n<|thought|>Could you check the staging deploy?";
+        assert_eq!(
+            clean_model_output(gemma_raw, "can u check staging deploy").unwrap(),
+            "Could you check the staging deploy?"
+        );
+
         // Preserve intentional quotes if original was quoted
         let quoted = clean_model_output("\"Ship it today.\"", "\"ship it today\"").unwrap();
         assert_eq!(quoted, "\"Ship it today.\"");
@@ -220,7 +244,7 @@ mod tests {
     #[test]
     fn payload_includes_few_shot_question_preservation_and_disables_thinking() {
         let json_str = build_chat_payload(
-            RewriteModel::Qwen3_0_6b,
+            RewriteModel::Gemma4E4b,
             "can u check deploy logs",
             RewriteStyle::Professional,
             "",

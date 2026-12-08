@@ -1,6 +1,6 @@
 [package]
 name = "phrasebar"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "Type ;; (or press Ctrl+; / Cmd+;) in any chat or editor on Windows, macOS, and Linux to highlight and rephrase locally on your GPU — zero keylogging, zero cloud, zero Ollama."
 license = "MIT"

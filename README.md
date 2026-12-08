@@ -34,7 +34,7 @@ No cloud API keys, no monthly subscriptions, no Ollama background daemon, no Ele
   2. **Long Documents, Emails & Editors (`> 600` chars or `3+` paragraphs):** uses **`Ctrl + Shift + Up`** once to select **only the current paragraph** back to the previous newline, leaving earlier paragraphs and their rich formatting untouched.
   3. **Manual Override (`Ctrl + ;`):** highlight any phrase, single sentence, or multi-paragraph block yourself and press **`Ctrl + ;`** to polish **only your exact selection**. Native **`Ctrl + Z`** undo works everywhere.
 - **Focus-free floating constellation animation at your caret (`WindowKind::PopUp`).** A frameless `WS_EX_NOACTIVATE` dark-glass capsule floats right above your active text caret (`GetGUIThreadInfo` + multi-monitor DPI scaling) with an 8-bead orbiting constellation ring, central sparkle emblem, and sweeping comet ribbon — never stealing focus from your chat box.
-- **Self-contained local `llama.cpp` Vulkan GPU / CPU engine — zero Ollama needed.** Downloads and manages official `llama.cpp` Vulkan binaries (`127.0.0.1` loopback only) and verified open GGUF weights (**Qwen 3 `0.6B`–`4B`**, **Qwen 2.5 `1.5B`–`3B`**, **Sarvam Translate `4B`**) directly from Hugging Face in one click.
+- **Self-contained local `llama.cpp` Vulkan / Metal / CPU engine — zero Ollama needed.** Downloads and manages official `llama.cpp` GPU binaries (`127.0.0.1` loopback only) and verified state-of-the-art open GGUF weights (**Google Gemma 4 `E4B` & `E2B`**, **Alibaba Qwen 3.5 `4B`, `2B`, `0.8B` & `9B`**, **Gemma 3 `4B`**, and **Sarvam Translate `4B`**) directly from Hugging Face in one click.
 - **Five instant tone presets + inline translation.** Switch anytime between **Natural & Clear**, **Professional**, **Concise**, **Warm & Friendly**, and **Grammar Fix Only**, plus optional inline output translation (`English`, `Hindi`, `Punjabi`, `Spanish`, `French`, `German`).
 - **Starts automatically at Windows Sign-In by default.** Installs cleanly per-user (`%LOCALAPPDATA%\phrasebar\bin\phrasebar.exe`) with zero UAC prompt, pre-warms your chosen GGUF model silently in the system tray at login, and keeps first-`;` latency down to **~120–220 ms** on GPU.
 
@@ -43,7 +43,7 @@ No cloud API keys, no monthly subscriptions, no Ollama background daemon, no Ele
 <table>
   <tr>
     <td width="50%"><img src="docs/images/studio.png" alt="Studio & Playground: live floating constellation caret indicator, 5 rephrase tone presets, trailing sentence scope, and interactive sandbox"><br><sub><b>Studio & Playground.</b> Live preview of the non-focus-stealing caret constellation capsule, 5 tone presets, Trailing Sentence vs. Whole Paragraph scope, and interactive local sandbox.</sub></td>
-    <td width="50%"><img src="docs/images/models.png" alt="Open Models: Qwen 3, Qwen 2.5, and Sarvam Translate 4B local GGUF downloader with built-in llama.cpp Vulkan engine"><br><sub><b>Local Open Models (Zero Ollama).</b> 1-click Hugging Face GGUF downloader & built-in `llama.cpp` Vulkan GPU manager (`Qwen 3 0.6B` 378 MB up to `Qwen 3 4B` & `Sarvam 4B`).</sub></td>
+    <td width="50%"><img src="docs/images/models.png" alt="Open Models: Google Gemma 4 E4B/E2B, Qwen 3.5 4B/2B/0.8B/9B, and Sarvam Translate 4B local GGUF downloader"><br><sub><b>Local Open Models (Zero Ollama).</b> 1-click Hugging Face GGUF downloader & built-in `llama.cpp` Vulkan/Metal GPU manager (`Gemma 4 E4B`, `Qwen 3.5 4B`, `Gemma 4 E2B`, `Qwen 3.5 2B/0.8B/9B` & `Sarvam 4B`).</sub></td>
   </tr>
   <tr>
     <td width="50%"><img src="docs/images/privacy.png" alt="Privacy & ;; Trigger: 16-byte zero-keylogging state machine, live streak meter, double-semicolon timing window, and password field protection"><br><sub><b>Privacy & `;;` Trigger.</b> Provable 0-byte keystroke buffer inspector, `;;` timing speed (`400 / 650 / 950 ms`), automatic password-field skip (`ES_PASSWORD`), and personal author rule.</sub></td>
@@ -106,12 +106,14 @@ Switch models anytime from **Open Models (GGUF)** in Phrasebar Studio:
 
 | Open Model | Size | Best for |
 | --- | --- | --- |
-| **Qwen 2.5 · 1.5B** *(default)* | ~1.07 GB | Crisp natural chat & email rephrasing · zero thinking-tag delay |
-| **Qwen 3 · 0.6B** | ~378 MB | Ultra-tiny instant download · ~120 ms on GPU, `< 450 ms` on CPU-only laptops |
-| **Qwen 3 · 1.7B** | ~1.06 GB | Fast low-VRAM sentence polish across 119 languages |
-| **Qwen 2.5 · 3B** | ~2.0 GB | Richer nuance for professional Slack, Teams, and Hinglish messages |
-| **Qwen 3 · 4B** | ~2.4 GB | Flagship sentence restructuring on 8 GB+ VRAM GPUs |
-| **Sarvam Translate · 4B** | ~2.4 GB | Sarvam AI Gemma-3 4B · Indian English, Hinglish, Hindi, Punjabi & 22 Indic languages |
+| **Gemma 4 · E4B** *(default)* | ~4.64 GB | Google DeepMind's newest Gemma 4 Edge-4B Instruct (~4.5B active) · top-of-the-art natural tone & prose clarity |
+| **Qwen 3.5 · 4B** | ~2.55 GB | Alibaba's newest 4B dense model *(Qwen 4 currently starts at `35B-A3B` MoE)* · blazing fast across 100+ languages |
+| **Gemma 4 · E2B** | ~2.89 GB | Compact on-device Google Gemma 4 Edge-2B Instruct · fast Gemma 4 prose polish in under 3 GB |
+| **Qwen 3.5 · 2B** | ~1.19 GB | Ultra-snappy 1.2 GB daily driver · sub-150 ms chat & email polishing with minimal VRAM |
+| **Qwen 3.5 · 0.8B** | ~508 MB | Tiny 508 MB download · instant on any CPU-only laptop or integrated GPU |
+| **Gemma 3 · 4B** | ~2.37 GB | Compact 2.4 GB dense Google Gemma 3 4B Instruct for 4–6 GB VRAM GPUs |
+| **Qwen 3.5 · 9B** | ~5.29 GB | Heavyweight frontier nuance for multi-paragraph emails on 8–16 GB+ GPUs & Apple Silicon |
+| **Sarvam Translate · 4B** | ~2.37 GB | Sarvam AI Gemma-3 4B · Indian English, Hinglish, Hindi, Punjabi & 22 Indic languages |
 
 *(If you also use [voicebar](https://github.com/boparaiamrit/voicebar), Phrasebar automatically detects any shared GGUF weights or `llama-server` already downloaded in `%LOCALAPPDATA%\voicebar` so nothing is downloaded twice.)*
 
@@ -123,7 +125,8 @@ Create an empty `portable.txt` file or a `phrasebar-data\` folder next to `phras
 
 ```powershell
 phrasebar --version                                                  # print version
-phrasebar --download-llm --model=qwen3-0.6b                          # pre-download llama.cpp Vulkan + Qwen 3 0.6B
+phrasebar --download-llm --model=gemma4-e4b                          # pre-download llama.cpp + Gemma 4 E4B
+phrasebar --download-llm --model=qwen3.5-4b                          # pre-download llama.cpp + Qwen 3.5 4B
 "hey can u check why prod deploy failed asap" | phrasebar --rewrite-stdin
 "pls share the build report tmrw" | phrasebar --rewrite-stdin --style=professional
 phrasebar --diag                                                     # inspect live status (zero user text)

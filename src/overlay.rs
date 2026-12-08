@@ -125,7 +125,7 @@ pub fn render_animated_capsule(
         FloatStatus::Hidden => (
             1u8,
             "Rephrasing · Natural & Clear".to_string(),
-            "Qwen2.5 1.5B".to_string(),
+            "Gemma 4 E4B".to_string(),
             "Could you check why the deploy failed…".to_string(),
             None,
         ),

@@ -1039,11 +1039,11 @@ fn main() {
     if demo_mode {
         push_log(
             &mut initial_logs,
-            "Pre-warmed Qwen 2.5 · 1.5B on Vulkan GPU (127.0.0.1:18982)",
+            "Pre-warmed Gemma 4 · E4B on Vulkan GPU (127.0.0.1:18982)",
         );
         push_log(
             &mut initial_logs,
-            "Polished trailing ;; sentence in 138 ms (Qwen 2.5 · 1.5B · Vulkan GPU)",
+            "Polished ;; draft in 154 ms (Gemma 4 · E4B · Vulkan GPU)",
         );
     }
 

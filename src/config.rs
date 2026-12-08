@@ -19,54 +19,72 @@ fn default_theme() -> String {
     "dark".into()
 }
 
-/// Verified open-weight text-only GGUF models downloaded directly from Hugging Face
-/// and executed 100% locally via Phrasebar's self-contained `llama.cpp` Vulkan/CPU engine.
+/// State-of-the-art open-weight GGUF models downloaded directly from Hugging Face (un-gated)
+/// and executed 100% locally via Phrasebar's self-contained `llama.cpp` Vulkan/Metal/CPU engine.
+///
+/// Note on Qwen 4 vs Qwen 3.5 (Dec 2026): Alibaba's Qwen 4 family currently begins at `Qwen4-35B-A3B`
+/// (33.5 GB 2-shard MoE), while `Qwen 3.5 · 4B` is Alibaba's newest state-of-the-art 4B dense model.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum RewriteModel {
-    /// Qwen 3 0.6B (Q4_K_M, ~378 MB): ultra-tiny, instant download, runs fast on any CPU or GPU.
-    Qwen3_0_6b,
-    /// Qwen 2.5 1.5B Instruct (Q4_K_M, ~1.07 GB): crisp natural prose & zero thinking-tag delay.
+    /// Google DeepMind Gemma 4 E4B Instruct (Q4_K_M, ~4.64 GB): newest flagship on-device ~4.5B active Gemma 4.
     #[default]
-    Qwen25_1_5b,
-    /// Qwen 3 1.7B (Q4_K_M, ~1.06 GB): sharp multilingual sentence rephrasing across 119 languages.
-    Qwen3_1_7b,
-    /// Qwen 2.5 3B Instruct (Q4_K_M, ~2.0 GB): richer nuance for professional & conversational chats.
-    Qwen25_3b,
-    /// Qwen 3 4B (Q4_K_M, ~2.4 GB): flagship quality for 8 GB+ VRAM laptops and desktops.
-    Qwen3_4b,
-    /// Sarvam Translate 4B (Q4_K_M, ~2.4 GB): Indian English, Hinglish, Hindi, Punjabi & 22 Indic languages.
+    Gemma4E4b,
+    /// Alibaba Qwen 3.5 4B (Q4_K_M, ~2.55 GB): newest 4B Qwen generation, fast & razor-sharp across 100+ languages.
+    #[serde(alias = "qwen3-4b", alias = "qwen4-4b")]
+    Qwen35_4b,
+    /// Google DeepMind Gemma 4 E2B Instruct (Q4_K_M, ~2.89 GB): compact fast Gemma 4 for everyday laptop GPUs.
+    Gemma4E2b,
+    /// Alibaba Qwen 3.5 2B (Q4_K_M, ~1.19 GB): ultra-snappy 1.2 GB daily driver (~110 ms on GPU).
+    #[serde(alias = "qwen25-1-5b", alias = "qwen3-1-7b", alias = "qwen25-3b")]
+    Qwen35_2b,
+    /// Alibaba Qwen 3.5 0.8B (Q4_K_M, ~508 MB): tiny instant model for CPU-only or low-VRAM laptops.
+    #[serde(alias = "qwen3-0-6b")]
+    Qwen35_0_8b,
+    /// Google Gemma 3 4B Instruct (Q4_K_M, ~2.37 GB): lightweight 2.4 GB dense Gemma 4B for 4–6 GB VRAM GPUs.
+    Gemma3_4b,
+    /// Alibaba Qwen 3.5 9B (Q4_K_M, ~5.29 GB): frontier-grade nuance & tone restructuring for 8–16 GB+ GPUs.
+    Qwen35_9b,
+    /// Sarvam Translate 4B (Q4_K_M, ~2.37 GB): Indian English, Hinglish, Hindi, Punjabi & 22 Indic languages.
     SarvamTranslate4b,
 }
 
 impl RewriteModel {
-    pub const ALL: [RewriteModel; 6] = [
-        RewriteModel::Qwen3_0_6b,
-        RewriteModel::Qwen25_1_5b,
-        RewriteModel::Qwen3_1_7b,
-        RewriteModel::Qwen25_3b,
-        RewriteModel::Qwen3_4b,
+    pub const ALL: [RewriteModel; 8] = [
+        RewriteModel::Gemma4E4b,
+        RewriteModel::Qwen35_4b,
+        RewriteModel::Gemma4E2b,
+        RewriteModel::Qwen35_2b,
+        RewriteModel::Qwen35_0_8b,
+        RewriteModel::Gemma3_4b,
+        RewriteModel::Qwen35_9b,
         RewriteModel::SarvamTranslate4b,
     ];
 
     pub fn cli_slug(self) -> &'static str {
         match self {
-            RewriteModel::Qwen3_0_6b => "qwen3-0.6b",
-            RewriteModel::Qwen25_1_5b => "qwen2.5-1.5b",
-            RewriteModel::Qwen3_1_7b => "qwen3-1.7b",
-            RewriteModel::Qwen25_3b => "qwen2.5-3b",
-            RewriteModel::Qwen3_4b => "qwen3-4b",
+            RewriteModel::Gemma4E4b => "gemma4-e4b",
+            RewriteModel::Qwen35_4b => "qwen3.5-4b",
+            RewriteModel::Gemma4E2b => "gemma4-e2b",
+            RewriteModel::Qwen35_2b => "qwen3.5-2b",
+            RewriteModel::Qwen35_0_8b => "qwen3.5-0.8b",
+            RewriteModel::Gemma3_4b => "gemma3-4b",
+            RewriteModel::Qwen35_9b => "qwen3.5-9b",
             RewriteModel::SarvamTranslate4b => "sarvam-4b",
         }
     }
 
     pub fn from_slug(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
-            "qwen3-0.6b" | "0.6b" | "tiny" => Some(Self::Qwen3_0_6b),
-            "qwen2.5-1.5b" | "1.5b" | "default" => Some(Self::Qwen25_1_5b),
-            "qwen3-1.7b" | "1.7b" => Some(Self::Qwen3_1_7b),
-            "qwen2.5-3b" | "3b" => Some(Self::Qwen25_3b),
-            "qwen3-4b" | "4b" => Some(Self::Qwen3_4b),
+            "gemma4-e4b" | "gemma4" | "gemma-4" | "gemma-4b" | "gemma4-4b" | "default" => {
+                Some(Self::Gemma4E4b)
+            }
+            "qwen3.5-4b" | "qwen35-4b" | "qwen4-4b" | "qwen-4b" | "4b" => Some(Self::Qwen35_4b),
+            "gemma4-e2b" | "gemma-4-e2b" | "e2b" => Some(Self::Gemma4E2b),
+            "qwen3.5-2b" | "qwen35-2b" | "2b" => Some(Self::Qwen35_2b),
+            "qwen3.5-0.8b" | "qwen35-0.8b" | "0.8b" | "tiny" => Some(Self::Qwen35_0_8b),
+            "gemma3-4b" | "gemma-3-4b" => Some(Self::Gemma3_4b),
+            "qwen3.5-9b" | "qwen35-9b" | "9b" => Some(Self::Qwen35_9b),
             "sarvam-4b" | "sarvam" | "sarvam-translate" => Some(Self::SarvamTranslate4b),
             _ => None,
         }
@@ -74,31 +92,39 @@ impl RewriteModel {
 
     pub fn gguf_filename(self) -> &'static str {
         match self {
-            RewriteModel::Qwen3_0_6b => "Qwen3-0.6B-Q4_K_M.gguf",
-            RewriteModel::Qwen25_1_5b => "qwen2.5-1.5b-instruct-q4_k_m.gguf",
-            RewriteModel::Qwen3_1_7b => "Qwen3-1.7B-Q4_K_M.gguf",
-            RewriteModel::Qwen25_3b => "qwen2.5-3b-instruct-q4_k_m.gguf",
-            RewriteModel::Qwen3_4b => "Qwen3-4B-Q4_K_M.gguf",
+            RewriteModel::Gemma4E4b => "gemma-4-E4B-it-Q4_K_M.gguf",
+            RewriteModel::Qwen35_4b => "Qwen3.5-4B-Q4_K_M.gguf",
+            RewriteModel::Gemma4E2b => "gemma-4-E2B-it-Q4_K_M.gguf",
+            RewriteModel::Qwen35_2b => "Qwen3.5-2B-Q4_K_M.gguf",
+            RewriteModel::Qwen35_0_8b => "Qwen3.5-0.8B-Q4_K_M.gguf",
+            RewriteModel::Gemma3_4b => "gemma-3-4b-it-Q4_K_M.gguf",
+            RewriteModel::Qwen35_9b => "Qwen3.5-9B-Q4_K_M.gguf",
             RewriteModel::SarvamTranslate4b => "sarvam-translate.Q4_K_M.gguf",
         }
     }
 
     pub fn hf_download_url(self) -> &'static str {
         match self {
-            RewriteModel::Qwen3_0_6b => {
-                "https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q4_K_M.gguf"
+            RewriteModel::Gemma4E4b => {
+                "https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF/resolve/main/gemma-4-E4B-it-Q4_K_M.gguf"
             }
-            RewriteModel::Qwen25_1_5b => {
-                "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf"
+            RewriteModel::Qwen35_4b => {
+                "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf"
             }
-            RewriteModel::Qwen3_1_7b => {
-                "https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf"
+            RewriteModel::Gemma4E2b => {
+                "https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-Q4_K_M.gguf"
             }
-            RewriteModel::Qwen25_3b => {
-                "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf"
+            RewriteModel::Qwen35_2b => {
+                "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf"
             }
-            RewriteModel::Qwen3_4b => {
-                "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf"
+            RewriteModel::Qwen35_0_8b => {
+                "https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q4_K_M.gguf"
+            }
+            RewriteModel::Gemma3_4b => {
+                "https://huggingface.co/unsloth/gemma-3-4b-it-GGUF/resolve/main/gemma-3-4b-it-Q4_K_M.gguf"
+            }
+            RewriteModel::Qwen35_9b => {
+                "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-Q4_K_M.gguf"
             }
             RewriteModel::SarvamTranslate4b => {
                 "https://huggingface.co/mradermacher/sarvam-translate-GGUF/resolve/main/sarvam-translate.Q4_K_M.gguf"
@@ -108,75 +134,91 @@ impl RewriteModel {
 
     pub fn approx_bytes(self) -> u64 {
         match self {
-            RewriteModel::Qwen3_0_6b => 396_700_000,
-            RewriteModel::Qwen25_1_5b => 1_117_300_000,
-            RewriteModel::Qwen3_1_7b => 1_107_400_000,
-            RewriteModel::Qwen25_3b => 2_104_900_000,
-            RewriteModel::Qwen3_4b => 2_497_300_000,
+            RewriteModel::Gemma4E4b => 4_977_171_584,
+            RewriteModel::Qwen35_4b => 2_740_937_888,
+            RewriteModel::Gemma4E2b => 3_106_738_272,
+            RewriteModel::Qwen35_2b => 1_280_835_840,
+            RewriteModel::Qwen35_0_8b => 532_517_120,
+            RewriteModel::Gemma3_4b => 2_489_894_016,
+            RewriteModel::Qwen35_9b => 5_680_522_464,
             RewriteModel::SarvamTranslate4b => 2_489_800_000,
         }
     }
 
     pub fn display_name(self) -> &'static str {
         match self {
-            RewriteModel::Qwen3_0_6b => "Qwen 3 · 0.6B",
-            RewriteModel::Qwen25_1_5b => "Qwen 2.5 · 1.5B",
-            RewriteModel::Qwen3_1_7b => "Qwen 3 · 1.7B",
-            RewriteModel::Qwen25_3b => "Qwen 2.5 · 3B",
-            RewriteModel::Qwen3_4b => "Qwen 3 · 4B",
+            RewriteModel::Gemma4E4b => "Gemma 4 · E4B",
+            RewriteModel::Qwen35_4b => "Qwen 3.5 · 4B",
+            RewriteModel::Gemma4E2b => "Gemma 4 · E2B",
+            RewriteModel::Qwen35_2b => "Qwen 3.5 · 2B",
+            RewriteModel::Qwen35_0_8b => "Qwen 3.5 · 0.8B",
+            RewriteModel::Gemma3_4b => "Gemma 3 · 4B",
+            RewriteModel::Qwen35_9b => "Qwen 3.5 · 9B",
             RewriteModel::SarvamTranslate4b => "Sarvam Translate · 4B",
         }
     }
 
     pub fn short_badge(self) -> &'static str {
         match self {
-            RewriteModel::Qwen3_0_6b => "Qwen3 0.6B",
-            RewriteModel::Qwen25_1_5b => "Qwen2.5 1.5B",
-            RewriteModel::Qwen3_1_7b => "Qwen3 1.7B",
-            RewriteModel::Qwen25_3b => "Qwen2.5 3B",
-            RewriteModel::Qwen3_4b => "Qwen3 4B",
+            RewriteModel::Gemma4E4b => "Gemma 4 E4B",
+            RewriteModel::Qwen35_4b => "Qwen 3.5 4B",
+            RewriteModel::Gemma4E2b => "Gemma 4 E2B",
+            RewriteModel::Qwen35_2b => "Qwen 3.5 2B",
+            RewriteModel::Qwen35_0_8b => "Qwen 3.5 0.8B",
+            RewriteModel::Gemma3_4b => "Gemma 3 4B",
+            RewriteModel::Qwen35_9b => "Qwen 3.5 9B",
             RewriteModel::SarvamTranslate4b => "Sarvam 4B",
         }
     }
 
     pub fn size_label(self) -> &'static str {
         match self {
-            RewriteModel::Qwen3_0_6b => "378 MB",
-            RewriteModel::Qwen25_1_5b => "1.07 GB",
-            RewriteModel::Qwen3_1_7b => "1.06 GB",
-            RewriteModel::Qwen25_3b => "2.0 GB",
-            RewriteModel::Qwen3_4b => "2.4 GB",
-            RewriteModel::SarvamTranslate4b => "2.4 GB",
+            RewriteModel::Gemma4E4b => "4.64 GB",
+            RewriteModel::Qwen35_4b => "2.55 GB",
+            RewriteModel::Gemma4E2b => "2.89 GB",
+            RewriteModel::Qwen35_2b => "1.19 GB",
+            RewriteModel::Qwen35_0_8b => "508 MB",
+            RewriteModel::Gemma3_4b => "2.37 GB",
+            RewriteModel::Qwen35_9b => "5.29 GB",
+            RewriteModel::SarvamTranslate4b => "2.37 GB",
         }
     }
 
     pub fn tag_badge(self) -> &'static str {
         match self {
-            RewriteModel::Qwen3_0_6b => "Instant · CPU & GPU",
-            RewriteModel::Qwen25_1_5b => "Recommended Default",
-            RewriteModel::Qwen3_1_7b => "119 Languages",
-            RewriteModel::Qwen25_3b => "Rich Nuance",
-            RewriteModel::Qwen3_4b => "8 GB+ GPU Flagship",
+            RewriteModel::Gemma4E4b => "SOTA Default · Google Gemma 4",
+            RewriteModel::Qwen35_4b => "SOTA 4B · Latest Qwen",
+            RewriteModel::Gemma4E2b => "Fast Gemma 4",
+            RewriteModel::Qwen35_2b => "Ultra-Snappy 1.2 GB",
+            RewriteModel::Qwen35_0_8b => "Instant · CPU & iGPU",
+            RewriteModel::Gemma3_4b => "Compact 4 GB VRAM",
+            RewriteModel::Qwen35_9b => "Frontier 9B · 12 GB+ GPU",
             RewriteModel::SarvamTranslate4b => "Indic & Hinglish",
         }
     }
 
     pub fn subtitle(self) -> &'static str {
         match self {
-            RewriteModel::Qwen3_0_6b => {
-                "Ultra-compact open GGUF · ~120 ms on GPU, < 450 ms on CPU · tiny 378 MB download"
+            RewriteModel::Gemma4E4b => {
+                "Google DeepMind's newest Gemma 4 Edge-4B (~4.5B active) · top-of-the-art human tone & prose clarity"
             }
-            RewriteModel::Qwen25_1_5b => {
-                "Snappy instruction-tuned prose & chat rephrasing · zero thinking overhead"
+            RewriteModel::Qwen35_4b => {
+                "Alibaba's newest 4B dense model (Qwen 4 currently starts at 35B-A3B) · blazing fast across 100+ languages"
             }
-            RewriteModel::Qwen3_1_7b => {
-                "Fast low-VRAM sentence clarity & tone polish across 119 global languages"
+            RewriteModel::Gemma4E2b => {
+                "Google DeepMind Gemma 4 Edge-2B Instruct · crisp Gemma 4 writing quality in a smaller footprint"
             }
-            RewriteModel::Qwen25_3b => {
-                "Balanced nuance for Slack, email, and natural English / Hinglish messages"
+            RewriteModel::Qwen35_2b => {
+                "Next-gen Qwen 3.5 2B · sub-150 ms chat & email polishing with minimal VRAM usage"
             }
-            RewriteModel::Qwen3_4b => {
-                "High-precision sentence restructuring and tone polish on 8 GB+ GPUs"
+            RewriteModel::Qwen35_0_8b => {
+                "Tiny 508 MB Qwen 3.5 · instant download, runs effortlessly on any CPU or integrated GPU"
+            }
+            RewriteModel::Gemma3_4b => {
+                "Google Gemma 3 4B Instruct · compact 2.37 GB dense 4B model for 4–6 GB VRAM laptops"
+            }
+            RewriteModel::Qwen35_9b => {
+                "Heavyweight Qwen 3.5 9B · maximum nuance for complex multi-paragraph emails on 8–16 GB+ GPUs"
             }
             RewriteModel::SarvamTranslate4b => {
                 "Sarvam AI Gemma-3 4B · English, Hinglish, Hindi, Punjabi & 22 Indian languages"
@@ -187,7 +229,12 @@ impl RewriteModel {
     pub fn supports_thinking(self) -> bool {
         matches!(
             self,
-            RewriteModel::Qwen3_0_6b | RewriteModel::Qwen3_1_7b | RewriteModel::Qwen3_4b
+            RewriteModel::Gemma4E4b
+                | RewriteModel::Gemma4E2b
+                | RewriteModel::Qwen35_4b
+                | RewriteModel::Qwen35_2b
+                | RewriteModel::Qwen35_0_8b
+                | RewriteModel::Qwen35_9b
         )
     }
 }
@@ -372,7 +419,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            model: RewriteModel::Qwen25_1_5b,
+            model: RewriteModel::Gemma4E4b,
             style: RewriteStyle::Natural,
             scope: SelectionScope::SmartAuto,
             target_language: String::new(),
