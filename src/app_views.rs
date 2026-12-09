@@ -1090,6 +1090,49 @@ fn render_privacy_page(window: &mut Window, p: &Pal, cx: &mut App) -> AnyElement
         .into_any_element()
 }
 
+fn update_field(p: &Pal, auto_on: bool, status_label: &str) -> AnyElement {
+    use crate::updater::{self, UpdateStatus};
+    let st = updater::status();
+    let (btn_icon, btn_label) = match &st {
+        UpdateStatus::Ready { .. } => ("refresh-cw", "Restart & Update"),
+        UpdateStatus::Available { .. } => ("download", "Download"),
+        UpdateStatus::Checking | UpdateStatus::Downloading { .. } | UpdateStatus::Installing { .. } => {
+            ("loader", "Working…")
+        }
+        _ => ("refresh-cw", "Check Now"),
+    };
+    let help = format!(
+        "{status_label} · installs from GitHub Releases when you're away from the keyboard"
+    );
+    field(
+        p,
+        "Automatic Updates",
+        Some(&help),
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(10.))
+            .child(
+                button(
+                    "btn-update-now",
+                    p,
+                    if st.is_ready() { Kind::Primary } else { Kind::Secondary },
+                    true,
+                    Some(btn_icon),
+                    Some(btn_label),
+                )
+                .on_click(|_, _, _| updater::on_update_clicked()),
+            )
+            .child(switch("sw-auto-update", p, auto_on).on_click(move |_, _, cx| {
+                let next = !auto_on;
+                update_cfg(cx, move |c| c.auto_update = next);
+                updater::set_enabled(next);
+            })),
+    )
+    .into_any_element()
+}
+
 fn render_system_page(p: &Pal, cx: &App) -> AnyElement {
     let st = app(cx);
     let cfg = &st.cfg;
@@ -1132,6 +1175,7 @@ fn render_system_page(p: &Pal, cx: &App) -> AnyElement {
                         }),
                     )
                     .into_any_element(),
+                    update_field(p, cfg.auto_update, &st.update_label),
                     field(
                         p,
                         "Pre-Warm Open Model at Startup",

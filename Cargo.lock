@@ -4837,7 +4837,7 @@ dependencies = [
 
 [[package]]
 name = "phrasebar"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "arboard",
  "global-hotkey",
@@ -4845,6 +4845,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tray-icon",
  "windows 0.61.3",
  "windows-sys 0.61.2",

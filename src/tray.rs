@@ -23,6 +23,7 @@ pub enum TrayAction {
     CopyLastOriginal,
     ToggleAutostart,
     OpenDataFolder,
+    UpdateClicked,
     Quit,
 }
 
@@ -42,6 +43,8 @@ pub struct Tray {
     autostart_item: CheckMenuItem,
     folder_id: MenuId,
     quit_id: MenuId,
+    update_item: MenuItem,
+    last_update_label: String,
 }
 
 fn make_icon(mood: TrayMood) -> Icon {
@@ -140,6 +143,7 @@ impl Tray {
         let autostart_item =
             CheckMenuItem::new("Start at Windows Sign-In", true, autostart_on, None);
         let folder_item = MenuItem::new("Open Models & Settings Folder", true, None);
+        let update_item = MenuItem::new("Check for Updates", true, None);
         let quit_item = MenuItem::new("Quit Phrasebar", true, None);
 
         let sep1 = PredefinedMenuItem::separator();
@@ -155,6 +159,7 @@ impl Tray {
             &undo_item,
             &sep2,
             &autostart_item,
+            &update_item,
             &folder_item,
             &sep3,
             &quit_item,
@@ -189,7 +194,17 @@ impl Tray {
             autostart_item,
             folder_id: folder_item.id().clone(),
             quit_id: quit_item.id().clone(),
+            update_item,
+            last_update_label: String::new(),
         })
+    }
+
+    /// Keep the tray "Check for Updates" entry in sync with the background updater.
+    pub fn sync_update(&mut self, label: &str) {
+        if label != self.last_update_label {
+            self.update_item.set_text(label);
+            self.last_update_label = label.to_string();
+        }
     }
 
     pub fn sync(
@@ -255,6 +270,8 @@ impl Tray {
                 out.push(TrayAction::ToggleAutostart);
             } else if id == self.folder_id {
                 out.push(TrayAction::OpenDataFolder);
+            } else if id == *self.update_item.id() {
+                out.push(TrayAction::UpdateClicked);
             } else if id == self.quit_id {
                 out.push(TrayAction::Quit);
             } else {

@@ -1,6 +1,6 @@
 [package]
 name = "phrasebar"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 description = "Type ;; (or press Ctrl+; / Cmd+;) in any chat or editor on Windows, macOS, and Linux to highlight and rephrase locally on your GPU — zero keylogging, zero cloud, zero Ollama."
 license = "MIT"
@@ -19,6 +19,7 @@ reqwest = { version = "0.13", features = ["blocking"] }
 arboard = "3.7"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61", features = [
@@ -30,6 +31,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
+    "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",

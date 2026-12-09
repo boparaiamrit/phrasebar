@@ -7,10 +7,10 @@
 ; while keeping downloaded GGUF models in %LOCALAPPDATA%\phrasebar\models.
 
 #ifndef AppVersion
-  #define AppVersion "0.3.0"
+  #define AppVersion "0.4.0"
 #endif
 #ifndef OutputName
-  #define OutputName "phrasebar-v0.3.0-windows-x64-setup"
+  #define OutputName "phrasebar-v0.4.0-windows-x64-setup"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\..\target\release"
@@ -67,8 +67,15 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: 
 
 [Run]
 Filename: "{app}\phrasebar.exe"; Description: "Launch Phrasebar now"; Flags: postinstall nowait skipifsilent
+Filename: "{app}\phrasebar.exe"; Parameters: "--background"; Flags: nowait; Check: ShouldRelaunch
 
 [Code]
+// Automatic updates run this installer with /VERYSILENT /RELAUNCH=1 so the app comes back in the tray.
+function ShouldRelaunch(): Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:RELAUNCH|0}') = '1');
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Code: Integer;

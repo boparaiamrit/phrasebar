@@ -11,6 +11,7 @@ mod rewrite;
 mod tray;
 mod trigger;
 mod ui;
+mod updater;
 
 extern crate gpui_kit as gpui;
 
@@ -78,6 +79,7 @@ pub struct AppState {
     pub worker_rx: mpsc::Receiver<WorkerEvent>,
     pub worker_tx: mpsc::Sender<WorkerEvent>,
     pub shared_cfg: Arc<Mutex<AppConfig>>,
+    pub update_label: String,
 }
 impl Global for AppState {}
 
@@ -677,6 +679,7 @@ fn start_ui_loop(cx: &mut App) {
                         }
                         TrayAction::ToggleAutostart => toggle_autostart(cx),
                         TrayAction::OpenDataFolder => config::open_folder(&config::data_dir()),
+                        TrayAction::UpdateClicked => updater::on_update_clicked(),
                         TrayAction::Quit => {
                             llama_engine::shutdown_server();
                             cx.quit();
@@ -808,6 +811,32 @@ fn start_ui_loop(cx: &mut App) {
                 };
                 if let Some(tray) = cx.global_mut::<TrayGlobal>().0.as_mut() {
                     tray.sync(mood, &tip, enabled, autostart, style, has_undo);
+                }
+
+                // Automatic updates: refresh status, then install silently when idle.
+                if !app(cx).demo_mode {
+                    let label = updater::status().label();
+                    if label != app(cx).update_label {
+                        cx.global_mut::<AppState>().update_label = label;
+                        dirty = true;
+                    }
+                    let tray_label = updater::tray_label();
+                    if let Some(tray) = cx.global_mut::<TrayGlobal>().0.as_mut() {
+                        tray.sync_update(&tray_label);
+                    }
+                    let busy = app(cx).playground_busy
+                        || float_visible
+                        || app(cx).download.is_some();
+                    let auto = app(cx).cfg.auto_update;
+                    if let Some(v) = updater::maybe_install(busy, auto, autostart) {
+                        push_log(
+                            &mut cx.global_mut::<AppState>().logs,
+                            format!("Installing update v{v} and restarting"),
+                        );
+                        llama_engine::shutdown_server();
+                        cx.quit();
+                        return;
+                    }
                 }
 
                 if dirty {
@@ -1030,6 +1059,9 @@ fn main() {
     } else {
         config::sync_autostart_on_boot(&cfg)
     };
+    if !demo_mode {
+        updater::start(cfg.auto_update, config::data_dir());
+    }
 
     let mut initial_logs = VecDeque::new();
     push_log(
@@ -1094,6 +1126,7 @@ fn main() {
                 worker_rx,
                 worker_tx,
                 shared_cfg,
+                update_label: updater::status().label(),
             });
             cx.set_global(FloatOverlayState {
                 handle: None,

@@ -413,6 +413,8 @@ pub struct AppConfig {
     pub theme: String,
     #[serde(default)]
     pub close_hint_seen: bool,
+    #[serde(default = "default_true")]
+    pub auto_update: bool,
 }
 
 impl Default for AppConfig {
@@ -432,6 +434,7 @@ impl Default for AppConfig {
             custom_rule: String::new(),
             theme: "dark".into(),
             close_hint_seen: false,
+            auto_update: true,
         }
     }
 }

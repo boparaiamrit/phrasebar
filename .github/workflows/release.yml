@@ -74,6 +74,9 @@ jobs:
           & $iscc /Q "/DAppVersion=$ver" "/DOutputName=phrasebar-$v-${{ matrix.name }}-setup" packaging\windows\phrasebar.iss
           if ($LASTEXITCODE -ne 0) { exit 1 }
           Copy-Item "dist\phrasebar-$v-${{ matrix.name }}-setup.exe" .
+          $exe = Get-Item "phrasebar-*-setup.exe" | Select-Object -First 1
+          $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -Path "$($exe.Name).sha256" -Value "$hash  $($exe.Name)" -NoNewline
 
       - name: Installer smoke test (Windows)
         if: runner.os == 'Windows'
@@ -193,6 +196,7 @@ jobs:
             phrasebar-*.dmg
             phrasebar-*.tar.gz
             phrasebar-*-setup.exe
+            phrasebar-*-setup.exe.sha256
             phrasebar-*.deb
             phrasebar-*.rpm
           if-no-files-found: error
@@ -207,6 +211,7 @@ jobs:
             phrasebar-*.dmg
             phrasebar-*.tar.gz
             phrasebar-*-setup.exe
+            phrasebar-*-setup.exe.sha256
             phrasebar-*.deb
             phrasebar-*.rpm
           generate_release_notes: true
